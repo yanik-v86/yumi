@@ -69,6 +69,8 @@ assert catalog.KEY_SECTION['wake_stt_sweep'] == 'ears'
 assert catalog.CHOICES['wake_stt_sweep'] == [True, False]
 assert 'wake_stt_sweep' in catalog.TITLES
 assert 'wake_stt_sweep' in catalog.HINTS
+assert 'whisper' not in str(catalog.TITLES['wake_stt_sweep']).lower()
+assert 'whisper' not in str(catalog.HINTS['wake_stt_sweep']).lower()
 
 # ---- the wake loop actually uses the spare ear ----
 wake_src = str(Path(stt.__file__).read_text()).split('def wake(self, lang', 1)[1]
@@ -80,15 +82,16 @@ assert 'reason=\'stt_sweep\'' in wake_src
 # the reading runs beside the loop: a synchronous read here starves Vosk and
 # the stop word is lost — that was the regression this test guards against
 worker = wake_src.split('def sweep_worker(', 1)[1].split(
-    'if sweep_mic:\n            # the spare thread', 1)[0]
+    'if sweep_mic:\n            # preload the selected ear', 1)[0]
 assert 'threading.Thread' in wake_src
 assert wake_src.index('def sweep_worker(') < wake_src.index('sweep_thread.start()'), \
     'the worker must be defined before the thread starts'
 assert 'sweep_q.put(' in worker
 # the worker must not reach for self.whisper(): self.lock belongs to the wake
 assert 'self.whisper(lang' not in worker
-assert 'transcribe_model(' in worker
-assert wake_src.index('spare_model = self.whisper(') < wake_src.index('with self.lock:')
+assert 'read_tape_engine(' in worker
+assert "('whisper', text)" not in worker
+assert wake_src.index('spare_model = self.whisper(lang, size)') < wake_src.index('with self.lock:')
 spare = wake_src.split('def spare_ear(', 1)[1].split('while time.monotonic()', 1)[0]
 assert 'read_tape(' not in spare
 assert 'stop_shout(' in spare

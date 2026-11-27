@@ -202,7 +202,7 @@ ctx.navigate(id)
 | GET | `/api/music` | текущий трек, громкость и `resumable` (есть что продолжить после «стоп») |
 | GET | `/api/music/search` | `?kind=&q=` |
 | POST | `/api/music/play`, `/api/music/control` | play/pause/next/stop/resume/volume |
-| GET | `/api/voice/engines` | наличие oww/vosk/whisper/nemotron/gigaam/TTS, список голосов и моделей |
+| GET | `/api/voice/engines` | наличие oww/vosk/whisper/nemotron/gigaam/TTS, список голосов и моделей; `stt_engine` выбирает, какой STT читает и проверяет фразу |
 | GET | `/api/voice/mics` | свежий список микрофонов звуковой системы (заодно обновляет меню ушек) |
 | GET | `/api/voice/state` | одно состояние микрофона: state/owner/generation/reason/wake_enabled/transitions |
 | POST | `/api/voice/pause`, `/api/voice/resume`, `/api/voice/release` | забрать микрофон у wake-цикла, вернуть его, полностью отпустить |

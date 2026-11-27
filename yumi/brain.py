@@ -1859,7 +1859,7 @@ class Brain(Extras):
             wsize = 'точная' if s.get('wake_model_size') == 'big' else 'лёгкая'
             mic = ('микрофон ' + (s.get('stt_mic') or 'авто')) if s.get('stt_mic') else 'микрофон авто'
             wake = ('Имя «Юми» слушаю' if s.get('wake_ears', True) else 'имя «Юми» не слушаю')
-            judge = ('пробуждения перепроверяю whisper-ом, модель ' + wsize
+            judge = ('пробуждения перепроверяю по фразе, модель ' + wsize
                      if s.get('wake_confirm', True) else 'пробуждения не перепроверяю')
             mind = 'мозги: ' + who + ', модель ' + model
             voice = 'говорю своим голосом' if s.get('voice_kind') != 'blips' else 'говорю звуками'
@@ -1874,7 +1874,7 @@ class Brain(Extras):
         wsize = 'sharp' if s.get('wake_model_size') == 'big' else 'lite'
         mic = 'mic auto' if not s.get('stt_mic') else 'mic ' + (s.get('stt_mic') or '')
         wake = ('I listen for the name Yumi' if s.get('wake_ears', True) else 'I do not listen for my name')
-        judge = ('wakes are double-checked with whisper, the ' + wsize + ' model'
+        judge = ('wakes are double-checked from the phrase tape, the ' + wsize + ' model'
                  if s.get('wake_confirm', True) else 'wakes are not double-checked')
         mind = 'mind: ' + who + ', model ' + model
         voice = 'I speak with my voice' if s.get('voice_kind') != 'blips' else 'I speak in sounds'

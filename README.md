@@ -629,8 +629,9 @@ downloads the model from Hugging Face and exports ONNX — see `docs/gigaam-setu
 `YUMI_GIGA_EXPORT_PY` points at a Python with torch/transformers (the Recog venv next to the
 project by default). Then `"stt_engine": "gigaam"` is available in **Settings → Her ears →
 Ear for phrases** as well. GigaAM reads Russian only; `stt_beam`, `stt_hotwords` and
-`stt_size` do not apply. If the export is missing or silent, whisper rereads the same tape,
-then vosk. To repeat the A/B on your own recordings, run
+`stt_size` do not apply. The selected engine reads and verifies the tape; if it is missing or
+silent, vosk rereads the same tape instead of silently substituting another big STT. To repeat
+the A/B on your own recordings, run
 `~/.local/share/yumi/stt/bin/python tools/gigaam_bench.py --data <dir with wav + manifest.tsv>`.
 
 Whisper and Nemotron search with a width set by `stt_beam` (5 by default, **Settings → Her ears →
@@ -679,12 +680,12 @@ of Yumi needed.
 
 When the chosen microphone is a denoised one (`effect_output.rnnoise`), loud music can make
 rnnoise swallow a quiet name: the trained ear and Vosk then hear lyrics instead of «Юми».
-A spare whisper ear therefore reads short slices of the raw microphone every few seconds
-while she waits; a name at the head of what it read plus a wish meant for her wakes her.
-A «Юми, стоп» read from the raw mic stops her even when rnnoise and Vosk both missed it.
-Talk that only mentions her name deep inside a sentence stays a dream. The reading runs in
-its own thread, so the stop ear keeps getting sound while whisper thinks. The fallback is
-`wake_stt_sweep` in **Settings → Her ears** («Spare whisper ear for noisy rooms»); turn it
+A spare ear therefore reads short slices of the raw microphone every few seconds with the
+selected STT while she waits; a name at the head of what it read plus a wish meant for her
+wakes her. A «Юми, стоп» read from the raw mic stops her even when rnnoise and Vosk both
+missed it. Talk that only mentions her name deep inside a sentence stays a dream. The reading
+runs in its own thread, so the stop ear keeps getting sound while the selected STT thinks. The
+fallback is `wake_stt_sweep` in **Settings → Her ears** («Spare ear for noisy rooms»); turn it
 off if you want to spend no extra CPU while she listens.
 
 The browser panel's **Ears & voice** page puts the two choices beside each other and can test

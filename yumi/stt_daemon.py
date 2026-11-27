@@ -75,9 +75,10 @@ MODELS = {                              # lang: size: (zip on alphacephei.com, f
 }
 WHISPER_SIZE = {'small': 'small',       # faster-whisper's own names for the sizes
                 'big': 'large-v3'}
-VERSION = 32                            # bumped when the protocol changes: stale twins are restarted
-                                        # (32: stt_engine may name gigaam, the exported GigaAM-v4
-                                        #     ONNX reader; whisper and vosk stay as the fallbacks)
+VERSION = 33                            # bumped when the protocol changes: stale twins are restarted
+                                        # (33: the selected stt_engine reads and verifies the phrase;
+                                        #     nemotron/gigaam no longer silently fall back to whisper,
+                                        #     and the spare sweep ear uses the selected engine too)
                                         # (31: /wake and /listen may carry a speaker field; the
                                         #     local /speaker/* routes manage voice profiles)
                                         # (30: a medium-confidence OpenWakeWord name is confirmed by
@@ -1783,19 +1784,18 @@ class Ears:
             return ''
         return text
 
-    def read_tape(self, said, lang, size='small', engine='whisper', beam=5,
-                  hotwords=None):
-        """the phrase's bytes (s16 mono RATE) and who read them:
-        (text, ear, variants). The ear the settings name reads first — Nemotron
-        0.6b or GigaAM-v4 when chosen, whisper otherwise. Whisper is the fallback,
-        never the worker: when that ear is silent, away or failed, whisper takes
-        the same tape. The small ear reads the tape anew only when both are silent.
-        variants lists only engines that actually participated, in order."""
+    def read_tape_engine(self, said, lang, size='small', engine='whisper', beam=5,
+                         hotwords=None):
+        """read the tape with the selected engine only: (text, ear, variants).
+
+        No hidden substitution with another big STT. The caller decides whether
+        silence should fall back to vosk or be treated as no addressed phrase.
+        """
         text, ear = '', ''
         variants = []
         if engine == 'nemotron':
             nrec = self.nemotron(beam)
-            if nrec:                    # the streaming ear reads; a failure falls through
+            if nrec:
                 try:
                     ntext = transcribe_nemo_model(nrec, said, lang)
                     variants.append(('nemotron', ntext))
@@ -1803,10 +1803,12 @@ class Ears:
                         text, ear = ntext, 'nemotron'
                 except Exception as e:  # noqa: BLE001 - it is best effort
                     variants.append(('nemotron', ''))
-                    log('nemotron failed, whisper answers instead: ' + str(e)[-120:])
+                    log('nemotron failed: ' + str(e)[-120:])
+            else:
+                log('nemotron is not available')
         elif engine == 'gigaam':
             gmodel = self.gigaam()
-            if gmodel:                  # the exported reader; a failure falls through
+            if gmodel:
                 try:
                     gtext = transcribe_gigaam_model(gmodel, said, lang)
                     variants.append(('gigaam', gtext))
@@ -1814,19 +1816,10 @@ class Ears:
                         text, ear = gtext, 'gigaam'
                 except Exception as e:  # noqa: BLE001 - it is best effort
                     variants.append(('gigaam', ''))
-                    log('gigaam failed, whisper answers instead: ' + str(e)[-120:])
-        else:                           # the whisper ear (the settings name it) reads
-            try:
-                wtext = self.transcribe(said, lang, size, beam, hotwords)   # whisper reads
-                variants.append(('whisper', wtext))
-                if wtext:
-                    text, ear = wtext, 'whisper'
-            except Exception as e:      # noqa: BLE001 - whisper is best effort
-                variants.append(('whisper', ''))
-                log('whisper failed, the small ear answers instead: ' + str(e)[-120:])
-        if not text and engine != 'whisper':
-            # whisper is the fallback: the same tape, a different reader — a name
-            # or a command the chosen ear swallowed must not die on an empty reading
+                    log('gigaam failed: ' + str(e)[-120:])
+            else:
+                log('gigaam is not available')
+        else:
             try:
                 wtext = self.transcribe(said, lang, size, beam, hotwords)
                 variants.append(('whisper', wtext))
@@ -1834,13 +1827,24 @@ class Ears:
                     text, ear = wtext, 'whisper'
             except Exception as e:      # noqa: BLE001 - whisper is best effort
                 variants.append(('whisper', ''))
-                log('whisper (fallback) failed, the small ear answers instead: '
-                    + str(e)[-120:])
-        if not text:                    # both big ears were silent or away: the tape
+                log('whisper failed: ' + str(e)[-120:])
+        return text, ear, variants
+
+    def read_tape(self, said, lang, size='small', engine='whisper', beam=5,
+                  hotwords=None):
+        """the phrase's bytes (s16 mono RATE) and who read them:
+        (text, ear, variants). The ear the settings name reads first — Nemotron
+        0.6b, GigaAM-v4 or Whisper. The selected engine is the one that judges
+        the tape: when it is silent, away or failed, the small vosk ear reads the
+        same tape anew instead of silently substituting another big STT. variants
+        lists only engines that actually participated, in order."""
+        text, ear, variants = self.read_tape_engine(
+            said, lang, size=size, engine=engine, beam=beam, hotwords=hotwords)
+        if not text:                    # the chosen ear was silent or away: the tape
             back = self.vosk_read(said, lang)   # is read again by the small ear
             variants.append(('vosk', back))
             if back:
-                log(f'the big ears were silent: the small ear read it as {back!r}')
+                log(f'the chosen ear was silent: the small ear read it as {back!r}')
                 text, ear = back, 'vosk'
         return text, ear, variants
 
@@ -2135,7 +2139,7 @@ class Ears:
 
         def sweep_worker():
             """the spare read lives in its own thread. The wake loop must
-            keep feeding Vosk: whisper can think for seconds, and a «стоп»
+            keep feeding Vosk: a big ear can think for seconds, and a «стоп»
             spoken in that pause would otherwise be lost before anyone
             heard it. Only the last seconds of raw sound are snapshotted."""
             while not sweep_stop.wait(WAKE_SWEEP_S):
@@ -2145,22 +2149,27 @@ class Ears:
                     tape = bytes(sweep_ring[-int(WAKE_SWEEP_TAPE * RATE * 2):])
                     if len(tape) < RATE:    # a breath, not a name and a command
                         continue
-                    # the model is already in hand: asking self.whisper() here
-                    # would wait for self.lock, which the wake itself holds
-                    text = transcribe_model(
-                        spare_model, tape, lang,
-                        hotwords_text(TUNE.get('stt_hotwords', '')), min(beam, 5))
+                    text, ear, variants = self.read_tape_engine(
+                        tape, lang, size=size, engine=engine, beam=min(beam, 5),
+                        hotwords=hotwords_text(TUNE.get('stt_hotwords', '')))
                 except Exception as e:      # noqa: BLE001 - best effort ear
                     log(f'spare wake ear failed: {e}'[-160:])
                     continue
-                if not sweep_stop.is_set():
-                    sweep_q.put((text, 'whisper', [('whisper', text)]))
+                if text and not sweep_stop.is_set():
+                    sweep_q.put((text, ear, variants))
 
         if sweep_mic:
-            # the spare thread cannot ask self.whisper() while this wake holds
-            # self.lock: take the model now and hand the object to the worker
+            # preload the selected ear before the wake takes self.lock: the spare
+            # worker must not ask for it while the wake owns the mic/lock
             try:
-                spare_model = self.whisper(lang, size)
+                if engine == 'nemotron':
+                    spare_model = self.nemotron(beam)
+                elif engine == 'gigaam':
+                    spare_model = self.gigaam()
+                else:
+                    spare_model = self.whisper(lang, size)
+                if spare_model is None:
+                    raise RuntimeError(f'{engine} is not available')
             except Exception as e:          # noqa: BLE001 - no model, no spare ear
                 log(f'spare wake ear model failed: {e}'[-160:])
                 sweep_mic, sweep_ring, sweep_q = None, None, None
@@ -2194,10 +2203,10 @@ class Ears:
                             sweep_proc = subprocess.Popen(
                                 sweep_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                             os.set_blocking(sweep_proc.stdout.fileno(), False)
-                            judge_note(f'spare wake ear on {sweep_mic}')
+                            judge_note(f'spare wake ear on {sweep_mic} ({engine})')
                             # its reading runs beside the loop: the stop ear must
-                            # keep getting sound while whisper thinks, or a shout
-                            # of «стоп» falls on deaf ears
+                            # keep getting sound while the selected engine thinks, or a
+                            # shout of «стоп» falls on deaf ears
                             sweep_thread = threading.Thread(
                                 target=sweep_worker, name='yumi-spare-wake-ear',
                                 daemon=True)

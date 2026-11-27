@@ -81,15 +81,42 @@ def test_read_tape_uses_gigaam_before_whisper():
     assert stt.transcribe_gigaam_model(FakeGiga(), b'\0\0' * 32000, 'en') == ''
 
 
-def test_gigaam_silence_falls_back_to_whisper_then_vosk():
+def test_gigaam_silence_falls_back_to_vosk_without_whisper():
     ears = stt.Ears()
     ears.gigaam = lambda: type('FakeGiga', (), {
         'transcribe_pcm': lambda self, pcm: {'e2e': '', 'raw': ''}})()
-    ears.transcribe = lambda pcm, lang, size='small', beam=5, hotwords=None: ''
+
+    def no_whisper(*args, **kwargs):
+        raise AssertionError('whisper must not silently read when gigaam is selected')
+
+    ears.transcribe = no_whisper
     ears.vosk_read = lambda pcm, lang: 'включи музыку'
     text, engine, variants = ears.read_tape(b'\0\0' * 32000, 'ru', engine='gigaam')
     assert (text, engine) == ('включи музыку', 'vosk')
-    assert variants == [('gigaam', ''), ('whisper', ''), ('vosk', 'включи музыку')]
+    assert variants == [('gigaam', ''), ('vosk', 'включи музыку')]
+
+
+def test_nemotron_failure_falls_back_to_vosk_without_whisper():
+    ears = stt.Ears()
+    ears.nemotron = lambda beam=5: object()
+
+    def broken_nemotron(rec, pcm, lang):
+        raise RuntimeError('boom')
+
+    old = stt.transcribe_nemo_model
+    stt.transcribe_nemo_model = broken_nemotron
+
+    def no_whisper(*args, **kwargs):
+        raise AssertionError('whisper must not silently read when nemotron is selected')
+
+    ears.transcribe = no_whisper
+    ears.vosk_read = lambda pcm, lang: 'открой терминал'
+    try:
+        text, engine, variants = ears.read_tape(b'\0\0' * 32000, 'ru', engine='nemotron')
+    finally:
+        stt.transcribe_nemo_model = old
+    assert (text, engine) == ('открой терминал', 'vosk')
+    assert variants == [('nemotron', ''), ('vosk', 'открой терминал')]
 
 
 def test_hint_text_is_short_and_clean():
@@ -127,6 +154,9 @@ if __name__ == '__main__':
     for test in (test_transcribe_model_forwards_the_hint,
                  test_an_old_whisper_still_reads_without_a_hint,
                  test_read_tape_passes_the_hint_to_whisper,
+                 test_read_tape_uses_gigaam_before_whisper,
+                 test_gigaam_silence_falls_back_to_vosk_without_whisper,
+                 test_nemotron_failure_falls_back_to_vosk_without_whisper,
                  test_hint_text_is_short_and_clean,
                  test_only_a_final_after_the_name_is_a_hint,
                  test_setting_is_read_without_a_daemon_restart):

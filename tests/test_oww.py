@@ -271,10 +271,15 @@ assert 'reject_until' in wake_src, 'the same rejected sound must not ring again 
 assert 'def refresh_tune' in src_stt, 'the wake dials must be reloadable'
 assert 'refresh_tune()' in src_stt.split('if u.path == \'/wake\'', 1)[1].split(
     'self.ears.wake(', 1)[0], 'the /wake route must pick up the panel settings'
-tape_src = src_stt.split('def read_tape(self', 1)[1].split('def transcribe_said', 1)[0]
-assert tape_src.index('transcribe_nemo_model') < tape_src.index("engine != 'whisper'") \
-    < tape_src.index('vosk_read'), \
-    'the read order must be nemotron -> whisper (fallback) -> vosk (last)'
+tape_src = src_stt.split('def read_tape_engine(self', 1)[1].split('def transcribe_said', 1)[0]
+assert tape_src.index('transcribe_nemo_model') < tape_src.index('transcribe_gigaam_model') \
+    < tape_src.index('self.transcribe(')
+tail_src = src_stt.split('def read_tape(self', 1)[1].split('def transcribe_said', 1)[0]
+assert 'read_tape_engine(' in tail_src
+assert 'vosk_read' in tail_src
+assert "engine != 'whisper'" not in tail_src, \
+    'the selected STT must not silently fall back to whisper'
+assert 'whisper answers instead' not in tail_src
 
 
 # ---- stop_at / stop_shout unchanged ----

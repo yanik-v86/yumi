@@ -162,9 +162,10 @@ DEFAULT_SETTINGS = {
                               # the ears learn its hear-says into
                               # ~/.local/share/yumi/stt/hearsay.json, edit freely
     'wake_sensitivity': 'normal',   # normal / strict: how sharply the wake word must match
-    'wake_confirm': True,   # let whisper double-check every vosk guess before waking
-    'wake_stt_sweep': True, # a spare whisper ear reads the raw mic when noise
-                            # suppression (rnnoise) eats the name under music
+    'wake_confirm': True,   # check a medium-confidence name against the phrase tape
+                            # read by the selected STT before waking
+    'wake_stt_sweep': True, # a spare ear reads the raw mic with the selected STT
+                            # when noise suppression (rnnoise) eats the name under music
     'wake_model_size': 'small',   # small / big: the model the wake ear listens with
     'wake_ear': 'auto',     # the ear that catches her name: auto (the trained
                             # openWakeWord ear when its model is here, vosk
@@ -183,7 +184,9 @@ DEFAULT_SETTINGS = {
                                # a volume command she keeps
     'stt_size': 'small',      # her hearing: small (45 MB) / big (a sharper ~1.8 GB model)
     'stt_engine': 'whisper',  # who reads the phrases: whisper / nemotron (a streaming
-                              # 0.6b ear, ~650 MB, tools/nemotron_setup.sh; faster)
+                              # 0.6b ear, ~650 MB, tools/nemotron_setup.sh; faster) /
+                              # gigaam (Russian ONNX). The selected ear reads and verifies
+                              # the tape; vosk is the last fallback, never another big STT
     'stt_beam': 5,            # how widely the phrase ear searches while decoding: whisper's
                               # beam_size / nemotron's max_active_paths. Greedy decoding
                               # can mangle rare words; a wider beam often keeps the word
@@ -511,11 +514,11 @@ UI = {
         'stt_size': 'Whisper ear size', 'e_small': 'Lite (~460 MB)',
         'name_duck': 'Duck sounds when she hears «Yumi»', 'e_big': 'Sharp (~1.5 GB)', 'cat_ears': 'Her ears', 'stt_mic': 'Microphone',
         'wake_sensitivity': 'How strictly to listen for «Yumi»', 'wake_sensitivity_normal': 'Normal',
-        'wake_sensitivity_strict': 'Strict', 'wake_confirm': 'Double-check the name with whisper',
-        'wake_stt_sweep': 'Spare whisper ear for a name lost in noise',
+        'wake_sensitivity_strict': 'Strict', 'wake_confirm': 'Double-check the name from the phrase tape',
+        'wake_stt_sweep': 'Spare ear for a name lost in noise',
         'wake_model_size': 'Ear for the name «Yumi» (vosk)', 'w_small': 'Lite (45 MB)', 'w_big': 'Sharp (~1.8 GB)',
         'wake_ear': 'The ear that hears «Yumi»', 'we_auto': 'auto (the trained ear when it is here)',
-        'we_oww': 'the trained ear (openWakeWord)', 'we_vosk': 'vosk, as before', 'wake_judge_log': 'Write the whisper judge to /tmp/yumi/judge.log',
+        'we_oww': 'the trained ear (openWakeWord)', 'we_vosk': 'vosk, as before', 'wake_judge_log': 'Write wake verification to /tmp/yumi/judge.log',
         'mic_refresh': 'Find the microphone', 'mic_auto': 'auto', 'chat_provider': 'Mind provider',
         'embed_url': 'Embedding address', 'providers_hint': 'Providers are managed in the web panel',
         'tap_ears': 'Write everything it hears (/tmp/yumi)',
@@ -628,9 +631,9 @@ UI = {
         'name_duck': 'Приглушать звуки при имени',
         'e_big': 'Точная (~1.5 ГБ)', 'cat_ears': 'Её ушки', 'stt_mic': 'Микрофон',
         'wake_sensitivity': 'Как строго слушать «Юми»', 'wake_sensitivity_normal': 'Обычная',
-        'wake_sensitivity_strict': 'Строгая', 'wake_confirm': 'Перепроверять имя whisper-ом',
-        'wake_stt_sweep': 'Запасное ухо whisper, если имя потерялось в шуме',
-        'wake_model_size': 'Ухо для имени «Юми» (vosk)', 'w_small': 'Лёгкая (45 МБ)', 'w_big': 'Точная (~1.8 ГБ)', 'wake_judge_log': 'Записывать судью-whisper в /tmp/yumi/judge.log',
+        'wake_sensitivity_strict': 'Строгая', 'wake_confirm': 'Перепроверять имя по фразе',
+        'wake_stt_sweep': 'Запасное ухо, если имя потерялось в шуме',
+        'wake_model_size': 'Ухо для имени «Юми» (vosk)', 'w_small': 'Лёгкая (45 МБ)', 'w_big': 'Точная (~1.8 ГБ)', 'wake_judge_log': 'Записывать проверку пробуждения в /tmp/yumi/judge.log',
         'wake_ear': 'Кто слушает имя «Юми»', 'we_auto': 'авто (обученное ухо, когда оно тут)',
         'we_oww': 'обученное ухо (openWakeWord)', 'we_vosk': 'vosk, как раньше',
         'mic_refresh': 'Найти микрофон', 'mic_auto': 'авто',
