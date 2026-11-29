@@ -420,6 +420,9 @@ def _make_handler(panel):
                 ('GET', '/api/notes'): self._notes,
                 ('POST', '/api/notes'): self._note_add,
                 ('POST', '/api/notes/clear'): self._notes_clear,
+                ('GET', '/api/quick-replies'): self._quick_replies,
+                ('POST', '/api/quick-replies'): self._quick_reply_add,
+                ('POST', '/api/quick-replies/reset'): self._quick_replies_reset,
                 ('GET', '/api/music'): self._music_status,
                 ('GET', '/api/music/search'): self._music_search,
                 ('POST', '/api/music/play'): self._music_play,
@@ -491,6 +494,15 @@ def _make_handler(panel):
                     return self._note_update(int(m.group(1)))
                 if m and method == 'DELETE':
                     return self._note_delete(int(m.group(1)))
+                m = re.fullmatch(r'/api/quick-replies/(\d+)', path)
+                if m:
+                    rid = int(m.group(1))
+                    if method == 'GET':
+                        return self._quick_reply_get(rid)
+                    if method in ('PATCH', 'PUT'):
+                        return self._quick_reply_update(rid)
+                    if method == 'DELETE':
+                        return self._quick_reply_delete(rid)
                 m = re.fullmatch(r'/api/llm/providers/([a-zA-Z0-9_-]{1,32})(/.*)?', path)
                 if m:
                     pid, tail = m.group(1), m.group(2) or ''
@@ -1090,6 +1102,54 @@ def _make_handler(panel):
             result = panel.bridge.notes_clear()
             panel.audit(self._ip(), 'notes-clear', str(result.get('deleted', '')))
             panel.publish('notes', {'action': 'clear', **result})
+            return self._json(200, {'ok': True, **result})
+
+        # ---------------------------------------------------------- quick replies
+        def _quick_replies(self, query):
+            q = str((query.get('q') or [''])[0]).strip()
+            lang = str((query.get('lang') or [''])[0]).strip()
+            try:
+                limit = min(1000, max(1, int((query.get('limit') or ['500'])[0])))
+            except ValueError:
+                limit = 500
+            items = panel.bridge.quick_replies_list(q, limit, lang)
+            return self._json(200, {'ok': True, 'query': q, 'items': items,
+                                    'count': len(items)})
+
+        def _quick_reply_get(self, rid):
+            item = panel.bridge.quick_replies_get(rid)
+            if not item:
+                raise ValueError('there is no such quick reply')
+            return self._json(200, {'ok': True, 'item': item})
+
+        def _qr_detail(self, item):
+            # the phrase and the answer themselves never go into the audit log
+            return f"#{item.get('id', '')} {item.get('lang', '')} " \
+                   f"{len(str(item.get('phrase') or ''))}/{len(str(item.get('answer') or ''))}"
+
+        def _quick_reply_add(self, _q):
+            item = panel.bridge.quick_replies_add(self._body())
+            panel.audit(self._ip(), 'quick-reply-add', self._qr_detail(item))
+            panel.publish('quick-replies', {'changed': item.get('id'),
+                                           'action': 'add', 'item': item})
+            return self._json(200, {'ok': True, 'item': item})
+
+        def _quick_reply_update(self, rid):
+            item = panel.bridge.quick_replies_update(rid, self._body())
+            panel.audit(self._ip(), 'quick-reply-update', self._qr_detail(item))
+            panel.publish('quick-replies', {'changed': rid, 'action': 'update', 'item': item})
+            return self._json(200, {'ok': True, 'item': item})
+
+        def _quick_reply_delete(self, rid):
+            result = panel.bridge.quick_replies_delete(rid)
+            panel.audit(self._ip(), 'quick-reply-delete', f'#{rid}')
+            panel.publish('quick-replies', {'changed': rid, 'action': 'delete'})
+            return self._json(200, {'ok': True, **result})
+
+        def _quick_replies_reset(self, _q):
+            result = panel.bridge.quick_replies_reset()
+            panel.audit(self._ip(), 'quick-replies-reset', str(result.get('count', '')))
+            panel.publish('quick-replies', {'action': 'reset', **result})
             return self._json(200, {'ok': True, **result})
 
         # ---------------------------------------------------------------- music

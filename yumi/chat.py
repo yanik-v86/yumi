@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import llm
+from . import llm, quick_replies
 from .tts import (_EN_SMALL, _RU_SMALL, _en_words, _ru_words)  # numbers as words for the spoken clock
 
 
@@ -150,50 +150,16 @@ def _think_filter():
     return llm.think_filter()
 
 
-# Optional instant answers.  EDIT HERE: the QUICK table below (one row per
-# exact phrase, ru/en).  Off by default (`chat_quick = False`): enable it in
-# the panel (Settings → Her mind) or in GTK (Her mind → Instant replies) when
-# you want these phrases answered locally, without any model request.
-QUICK = {
-    'ru': {
-        'привет': 'Привет~', 'приветик': 'Приветик~', 'приветки': 'Приветки~',
-        'здравствуй': 'Здравствуй~', 'здравствуйте': 'Здравствуйте~', 'салют': 'Салют~',
-        'доброе утро': 'Доброе утро~', 'добрый день': 'Добрый день~',
-        'добрый вечер': 'Добрый вечер~', 'доброй ночи': 'Спокойной ночи~',
-        'спокойной ночи': 'Спокойной ночи~', 'пока': 'Пока~', 'до встречи': 'До встречи~',
-        'до свидания': 'До свидания~', 'как дела': 'Нормально~', 'как ты': 'Я тут~',
-        'как поживаешь': 'Да вроде ничего~', 'спасибо': 'Пожалуйста~',
-        'спасибо тебе': 'Пожалуйста~', 'благодарю': 'Пожалуйста~',
-        'ок': 'Ок~', 'окей': 'Ок~', 'ладно': 'Ладно~', 'ага': 'Ага~', 'угу': 'Угу~',
-        'понятно': 'Поняла~', 'ясно': 'Ясно~', 'готово': 'Готово~',
-    },
-    'en': {
-        'hi': 'Hi~', 'hello': 'Hello~', 'hey': 'Hey~', 'yo': 'Yo~',
-        'good morning': 'Morning~', 'good afternoon': 'Afternoon~',
-        'good evening': 'Evening~', 'good night': 'Good night~',
-        'bye': 'Bye~', 'goodbye': 'Bye~', 'see you': 'See you~',
-        'how are you': 'I am here~', 'thanks': 'You are welcome~',
-        'thank you': 'You are welcome~', 'ty': 'You are welcome~',
-        'ok': 'Okay~', 'okay': 'Okay~', 'got it': 'Got it~', 'sure': 'Sure~',
-        'yep': 'Yep~', 'yeah': 'Yeah~', 'cool': 'Cool~', 'nice': 'Nice~',
-    },
-}
-
-
+# Instant answers are data now: the web panel edits them in sqlite
+# (`yumi/quick_replies.py`, page «Quick replies»).  Off by default; this module
+# only looks a phrase up and hands the answer to the voice and the web chat.
 def quick_phrases(lang='en'):
     """the exact phrases she answers without asking a model (for the panel)"""
-    return list(QUICK.get('ru' if str(lang) == 'ru' else 'en', {}))
-
-
-def _quick_key(text):
-    """normalize an address so «Юми, привет!» matches the same row as «привет»"""
-    line = re.sub(r'\s+', ' ', str(text or '').strip().lower())
-    line = re.sub(r'^(юми|yumi)\s*[,:!.-]*\s*', '', line)
-    return line.strip(' !?.,—-…')
+    return quick_replies.phrases(lang)
 
 
 def quick_reply(settings, history):
-    """a fixed line for a taught phrase, or None to ask the model"""
+    """a stored line for a taught phrase, or None to ask the model"""
     if not (settings or {}).get('chat_quick', False):
         return None
     if not isinstance(history, (list, tuple)) or len(history) < 2:
@@ -204,7 +170,7 @@ def quick_reply(settings, history):
     if not isinstance(last, dict) or str(last.get('role')) != 'user':
         return None
     lang = 'ru' if str(settings.get('speech_lang', 'en')) == 'ru' else 'en'
-    return QUICK.get(lang, {}).get(_quick_key(last.get('content')))
+    return quick_replies.reply(last.get('content'), lang)
 
 
 def ask_stream(settings, history, timeout=90):

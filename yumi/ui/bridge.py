@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from yumi import (chat, config, doctor as doctor_mod, ears, engines, facts, files, jobs,
-                  llm, memory, models, music, notes, permission, system, tts)
+                  llm, memory, models, music, notes, permission, quick_replies, system, tts)
 
 
 class WebBridge:
@@ -464,6 +464,30 @@ class WebBridge:
 
     def notes_clear(self):
         return {'deleted': notes.clear()}
+
+    # ---- quick replies: exact phrases in sqlite, edited only in the web panel
+    def quick_replies_list(self, q='', limit=500, lang=''):
+        return quick_replies.list(q, limit, lang)
+
+    def quick_replies_get(self, rid):
+        return quick_replies.get(rid)
+
+    def quick_replies_add(self, payload):
+        return quick_replies.add(payload)
+
+    def quick_replies_update(self, rid, payload):
+        item = quick_replies.update(rid, payload)
+        if not item:
+            raise ValueError('there is no such quick reply')
+        return item
+
+    def quick_replies_delete(self, rid):
+        if not quick_replies.delete(rid):
+            raise ValueError('there is no such quick reply')
+        return {'deleted': True, 'id': int(rid)}
+
+    def quick_replies_reset(self):
+        return {'count': quick_replies.reset()}
 
     def music_status(self):
         playing = music.now_playing()

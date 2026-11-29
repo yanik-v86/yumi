@@ -13,7 +13,8 @@ from gi.repository import Gdk, GLib
 
 from yumi import (chat, config, doctor, ears, engines, facts, intent_log, intents_bundle,
                   intents_remote, llm, llm_keys, memory, models, music, notes, permission,
-                  pixui, speaker, speaker_sherpa, system, tts, user_intents, webpanel)
+                  pixui, quick_replies, speaker, speaker_sherpa, system, tts, user_intents,
+                  webpanel)
 from yumi.sprites import ui_colors
 from yumi.webpanel import catalog as webcatalog
 
@@ -564,6 +565,7 @@ class PanelMixin:
                              'ready': bool(target),
                              'resolved': target},
                 'quick_replies': bool(s.get('chat_quick', False)),
+                'quick_count': quick_replies.count(),
                 'quick_phrases': (chat.quick_phrases(s.get('speech_lang', 'en'))
                                   if s.get('chat_quick', False) else []),
                 'health': {'main': llm.health(active),

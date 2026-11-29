@@ -184,6 +184,13 @@ export const api = {
   noteDelete: (id) => api.del(`/api/notes/${id}`),
   notesClear: () => api.post('/api/notes/clear', { all: true }),
 
+  quickReplies: (params = '') => api.get(`/api/quick-replies${params ? `?${params}` : ''}`),
+  quickReplyAdd: (payload) => api.post('/api/quick-replies', payload),
+  quickReplyGet: (id) => api.get(`/api/quick-replies/${id}`),
+  quickReplyUpdate: (id, payload) => api.patch(`/api/quick-replies/${id}`, payload),
+  quickReplyDelete: (id) => api.del(`/api/quick-replies/${id}`),
+  quickRepliesReset: () => api.post('/api/quick-replies/reset', {}),
+
   async patchSettings(patch) {
     return api.patch('/api/settings', { patch });
   },
@@ -209,7 +216,7 @@ export const api = {
   },
 };
 
-export const EVENTS = ['hello', 'status', 'bubble', 'settings', 'files', 'jobs', 'actions', 'chat', 'chat_models', 'llm', 'notes', 'server', 'doctor', 'intents_log'];
+export const EVENTS = ['hello', 'status', 'bubble', 'settings', 'files', 'jobs', 'actions', 'chat', 'chat_models', 'llm', 'notes', 'quick-replies', 'server', 'doctor', 'intents_log'];
 
 export function connectEvents(onEvent, onState) {
   let source = null;

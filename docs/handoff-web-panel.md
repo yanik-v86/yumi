@@ -35,7 +35,7 @@ yumi/
       js/app.js        сессия, навигация, hash-роутер, живой статус, топбар, баннер
       js/api.js        единственное место, где ходят HTTP и SSE
       js/ui.js         DOM-хелперы, иконки, тосты, модалки, контролы настроек
-      js/pages/*.js    16 страниц (добавились doctor.js, facts.js и user-intents.js)
+      js/pages/*.js    18 страниц (добавились doctor.js, facts.js, user-intents.js и quick-replies.js)
 bin/yumi               флаги --web и --doctor
 yumi/ui/app.py         жизненный цикл панели, ревизия и журнал чата
 yumi/ui/bridge.py      WebBridge — контракт HTTP ↔ приложение
@@ -50,6 +50,7 @@ yumi/nlu.py            распознавание фраз: IntentResult, recogn
 yumi/entities.py       общие сущности фразы: громкость, время, дата
 yumi/memory.py         хелперы дневника для страницы «Память»
 yumi/notes.py          заметки: sqlite + векторы, голосовые команды, страница «Заметки»
+yumi/quick_replies.py  точные фразы без модели: таблица quick_replies в yumi.db, валидация, CRUD
 tests/test_webpanel.py интеграционный тест API и безопасности
 tests/test_facts.py    тест справочника и выбора фактов в болтовне
 tests/test_notes.py    тест книжки заметок и разбора голосовых фраз
@@ -87,6 +88,7 @@ WebBridge (yumi.ui.bridge)  ── GLib.idle_add ──▶  App / Brain / Memory
 | `chat` | Разговор | чат с умом, история с ревизией и SSE-операциями Insert/Update/Remove/Clear, «сказать в мир», быстрый старт, живая реплика |
 | `facts` | Факты | встроенные проверенные факты с источниками, поиск, «Сказать факт» / «Сказать», подключение своего JSON со страницы; переключатель `chatter_facts` в Настройках → Поведение |
 | `notes` | Заметки | поиск по заметкам, создание и правка, удаление, очистка, запись голосом через `/api/voice/listen` |
+| `quick-replies` | Быстрые ответы | точные фразы без модели: поиск, создание/правка, включение и приоритет, удаление, возврат стартового набора; SQLite в том же файле, что и дневник, правки видны Юми сразу; тумблер `chat_quick` — здесь же и в Настройках → Её мозги |
 | `files` | Файлы | очередь обработки, drag-and-drop загрузка, недавние, полка, открыть, конвертировать, сжать |
 | `music` | Музыка | текущий трек, play/pause/next/stop/продолжи, громкость, поиск по Jellyfin/папкам |
 | `voice` | Ушки и голос | карточки «Активация», «Судья фраз», «Голос»: выбор движка, состояние «доступно/нет», проверка имени и фразы вживую, прослушивание TTS; ниже — «закрыть ушки», выбор микрофона, живое состояние микрофона с кнопками Пауза/Продолжить/Освободить и остальные настройки ушек/звука; голосовые профили: явный выбор профиля, поля «Старое имя» / «Новое имя», результат «Проверить голос» сохраняется при обновлении статуса, переименование подтверждает «было → стало», удаление профиля спрашивает подтверждение в модалке |
@@ -199,6 +201,10 @@ ctx.navigate(id)
 | POST | `/api/notes` | `{text, title?}` — новая заметка |
 | GET/PATCH/DELETE | `/api/notes/<id>` | одна заметка, правка, удаление |
 | POST | `/api/notes/clear` | `{all:true}` — стереть всю книжку |
+| GET | `/api/quick-replies` | `?q=&lang=&limit=` — список/поиск точных фраз; ответы и фразы только в ответе API, не в аудите |
+| POST | `/api/quick-replies` | `{phrase, answer, lang?, enabled?, priority?}` — новая фраза; дубль «фраза + язык» → 400 |
+| GET/PATCH/DELETE | `/api/quick-replies/<id>` | одна фраза, правка (в том числе только `enabled`), удаление |
+| POST | `/api/quick-replies/reset` | вернуть стартовый набор; добавленные фразы удаляются |
 | GET | `/api/music` | текущий трек, громкость и `resumable` (есть что продолжить после «стоп») |
 | GET | `/api/music/search` | `?kind=&q=` |
 | POST | `/api/music/play`, `/api/music/control` | play/pause/next/stop/resume/volume |
@@ -449,7 +455,7 @@ for f in tests/test_*.py; do python3 "$f" || echo "FAIL $f"; done
 
 python3 -m py_compile yumi/webpanel/*.py yumi/ui/*.py yumi/config.py yumi/brain.py \
   yumi/doctor.py yumi/facts.py yumi/models.py yumi/permission.py yumi/voice_state.py \
-  yumi/ears.py yumi/stt_daemon.py yumi/memory.py yumi/notes.py
+  yumi/ears.py yumi/stt_daemon.py yumi/memory.py yumi/notes.py yumi/quick_replies.py
 for f in yumi/webui/static/js/*.js yumi/webui/static/js/pages/*.js; do
   node --input-type=module --check < "$f" || echo "FAIL $f"
 done
@@ -457,7 +463,7 @@ bash -n bin/yumi
 ```
 
 `tests/test_webpanel.py` поднимает настоящий сервер на свободном порту и проверяет:
-покрытие схемы (16 страниц), вход по токену, cookie и CSRF, лимит попыток, logout,
+покрытие схемы (18 страниц), вход по токену, cookie и CSRF, лимит попыток, logout,
 PATCH настроек, ссылку и ротацию, статику и защиту от path traversal, а также роуты
 диагностики, моделей, разрешений, состояния микрофона, журнала чата и фактов (включая
 отказ без CSRF). `tests/test_facts.py` проверяет встроенный справочник, валидацию своего
@@ -490,8 +496,9 @@ JSON, безопасную ссылку и чередование фактов �
 
 ## 10. Статус
 
-Готово и проверено: сервер, авторизация, CSRF, схема настроек, все 16 страниц
-(включая «Заметки» с поиском и записью голосом, «Диагностику» и «Факты»),
+Готово и проверено: сервер, авторизация, CSRF, схема настроек, все 18 страниц
+(включая «Заметки» с поиском и записью голосом, «Быстрые ответы» с CRUD в SQLite,
+«Диагностику» и «Факты»),
 пиксельная тема с двумя breakpoint'ами, живые события, бэкапы, аудит, флаги `--web` и
 `--doctor`, интеграционные тесты. Добавлены: единый doctor,
 явное состояние микрофона, ALLOW/ALWAYS/DENY с «отказ сильнее согласия», вердикт пробуждения,

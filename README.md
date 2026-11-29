@@ -573,12 +573,12 @@ added there (`chat_fallback_provider` / `chat_fallback_model`, or just the built
 **Settings → Her mind**). Empty provider means "no fallback". The main model starts at once;
 if it stays silent for **Fallback delay** (1.2 s by default), the second model joins and the
 first real token wins — both for the voice and the web chat. The losing request is closed.
-Optional **instant short replies** (`chat_quick`, **off by default**) answer ~30 exact
-greetings/acknowledgements without a model request. Enable them in the panel (
-**Settings → Her mind**), in GTK (**Her mind → Instant short replies**), or in
-`settings.json`; edit the phrases themselves in the `QUICK` table at the top of
-`yumi/chat.py`. When enabled, they are spoken through the normal answer path, so no
-model reply follows. The panel shows the last provider health. If the main model went silent on the last request, Yumi remembers
+Optional **instant short replies** (`chat_quick`, **off by default**) answer exact
+greetings/acknowledgements without a model request. Enable them in **Settings → Her mind**
+(or GTK's **Her mind → Instant short replies**), and add/edit/delete the phrases on the
+new **Quick replies** page — they live in SQLite (same file as the diary), not in code.
+When enabled, they are spoken through the normal answer path, so no model reply follows.
+The panel shows the last provider health. If the main model went silent on the last request, Yumi remembers
 that for 10 s and sends the next phrase **straight to the fallback** — no extra health
 probe, no waiting. Tool/command routing
 (actions.json, your own intents) still happens in `brain` before any model call. A slow
@@ -933,7 +933,7 @@ met” about her own wake word. If you edit `speakers.json` by hand, run
 - **Signing in:** Yumi prints a link with a one-time token (`http://127.0.0.1:8765/?t=…`).
   It is exchanged for an HttpOnly session. You can rotate the token on the Security page
   without signing out the tabs that are already open.
-- **What is inside:** overview, talk, facts, notes, files, music, ears and voice,
+- **What is inside:** overview, talk, facts, notes, quick replies, files, music, ears and voice,
   diagnostics, buttons, providers, look, every setting, memory, config files, security and logs. Changes apply
   live and are saved to the same files the desktop Yumi uses. The chat uses a revision
   and Insert/Update/Remove/Clear ops over SSE, so two tabs stay in sync and a missed

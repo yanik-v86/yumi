@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from yumi import config, intents_bundle, intents_remote, user_intents  # noqa: E402
+from yumi import config, intents_bundle, intents_remote, quick_replies, user_intents  # noqa: E402
 from yumi.clock import Clock  # noqa: E402
 from yumi.ui.webpanel import PanelMixin  # noqa: E402
 from yumi.webpanel import auth, catalog, server  # noqa: E402
@@ -282,6 +282,30 @@ class Bridge:
         self.note_items = []
         return {'deleted': gone}
 
+    # quick replies use the real store: STATE_DIR is a temp folder in this test
+    def quick_replies_list(self, q='', limit=500, lang=''):
+        return quick_replies.list(q, limit, lang)
+
+    def quick_replies_get(self, rid):
+        return quick_replies.get(rid)
+
+    def quick_replies_add(self, payload):
+        return quick_replies.add(payload)
+
+    def quick_replies_update(self, rid, payload):
+        item = quick_replies.update(rid, payload)
+        if not item:
+            raise ValueError('there is no such quick reply')
+        return item
+
+    def quick_replies_delete(self, rid):
+        if not quick_replies.delete(rid):
+            raise ValueError('there is no such quick reply')
+        return {'deleted': True, 'id': int(rid)}
+
+    def quick_replies_reset(self):
+        return {'count': quick_replies.reset()}
+
     def intents_log_get(self, limit=200, intent='', stage=''):
         self.intents_log_reads.append((limit, intent, stage))
         return {'items': [], 'info': {'level': 'off', 'lines': 0, 'errors': 0}}
@@ -503,11 +527,11 @@ try:
     assert set(config.DEFAULT_SETTINGS) <= keys, set(config.DEFAULT_SETTINGS) - keys
     assert {'web_panel', 'web_panel_host', 'web_panel_port', 'web_panel_open',
             'web_panel_session_hours'} <= keys
-    assert len(schema['pages']) == 17
+    assert len(schema['pages']) == 18
     assert {page['id'] for page in schema['pages']} == {
-        'dashboard', 'chat', 'notes', 'facts', 'files', 'music', 'voice', 'doctor', 'buttons',
-        'user-intents', 'appearance', 'providers', 'settings', 'memory', 'configs', 'security',
-        'logs'}
+        'dashboard', 'chat', 'notes', 'quick-replies', 'facts', 'files', 'music', 'voice',
+        'doctor', 'buttons', 'user-intents', 'appearance', 'providers', 'settings', 'memory',
+        'configs', 'security', 'logs'}
     entries = {entry['key']: entry for entry in schema['settings']}
     assert entries['chatter_facts']['type'] == 'select'
     assert entries['chatter_facts']['choices'] == ['off', 'mixed', 'only']
@@ -1064,6 +1088,40 @@ try:
     code, data, _ = call('POST', '/api/notes/clear', {'all': True}, csrf=csrf)
     assert code == 200 and data['deleted'] == 1, (code, data)
 
+    # quick replies: list, add (CSRF), duplicate/invalid guards, edit, search, delete, reset
+    code, data, _ = call('GET', '/api/quick-replies')
+    assert code == 200 and data['count'] > 0, (code, data)
+    payload = {'phrase': 'teapot-test', 'answer': 'Kettle~', 'lang': 'en',
+               'enabled': True, 'priority': 5}
+    code, data, _ = call('POST', '/api/quick-replies', payload)
+    assert code == 403, 'a quick reply without CSRF must fail'
+    code, data, _ = call('POST', '/api/quick-replies', payload, csrf=csrf)
+    assert code == 200 and data['item']['phrase'] == 'teapot-test', (code, data)
+    qr_id = data['item']['id']
+    code, data, _ = call('POST', '/api/quick-replies', payload, csrf=csrf)
+    assert code == 400, 'the same phrase in the same language must not duplicate'
+    code, data, _ = call('POST', '/api/quick-replies',
+                         {'phrase': 'moon', 'answer': 'x', 'lang': 'klingon'}, csrf=csrf)
+    assert code == 400, (code, data)
+    code, data, _ = call('GET', f'/api/quick-replies/{qr_id}')
+    assert code == 200 and data['item']['priority'] == 5
+    code, data, _ = call('GET', '/api/quick-replies?q=' + urllib.parse.quote('teapot'))
+    assert code == 200 and [q['id'] for q in data['items']] == [qr_id], data
+    code, data, _ = call('PATCH', f'/api/quick-replies/{qr_id}',
+                         {'enabled': False}, csrf=csrf)
+    assert code == 200 and data['item']['enabled'] is False
+    code, data, _ = call('DELETE', f'/api/quick-replies/{qr_id}', csrf=csrf)
+    assert code == 200 and data['deleted'] is True
+    code, data, _ = call('DELETE', f'/api/quick-replies/{qr_id}', csrf=csrf)
+    assert code == 400, (code, data)
+    code, data, _ = call('POST', '/api/quick-replies/reset', {}, csrf=csrf)
+    assert code == 200 and data['count'] > 0, (code, data)
+    code, data, _ = call('GET', '/api/quick-replies?q=' + urllib.parse.quote('teapot'))
+    assert code == 200 and data['items'] == [], 'reset must drop added phrases'
+    code, data, _ = call('GET', '/api/audit')
+    assert code == 200 and not any('teapot-test' in str(i) for i in data['items']), \
+        'the audit log must not carry the phrase itself'
+
     code, data, _ = call('GET', '/api/security/link')
     assert code == 404, 'the link must only be handed out by an explicit POST'
     code, data, _ = call('POST', '/api/security/link', csrf=csrf)
@@ -1081,6 +1139,8 @@ try:
     code, body, _ = call('GET', '/static/js/pages/dashboard.js', raw=True)
     assert code == 200 and b'export function render' in body
     code, body, _ = call('GET', '/static/js/pages/notes.js', raw=True)
+    assert code == 200 and b'export function render' in body
+    code, body, _ = call('GET', '/static/js/pages/quick-replies.js', raw=True)
     assert code == 200 and b'export function render' in body
     code, body, _ = call('GET', '/static/css/app.css', raw=True)
     assert code == 200 and b'--accent' in body
