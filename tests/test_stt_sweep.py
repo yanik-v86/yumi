@@ -38,8 +38,12 @@ try:
     assert stt.raw_source('effect_output.rnnoise') == \
         'alsa_input.pci-0000_00_1f.3.capture.0.0'
     assert stt.raw_source('') is None                 # auto: no denoised end
-    assert stt.raw_source('alsa_input.pci-0000_00_1f.3.capture.0.0') is None
-    assert stt.raw_source('yumi_ec') is None          # the canceller is plain already
+    # a raw mic is plain already, but the spare ear still gets a second reader:
+    # under music vosk writes «стоп» as «листок», GigaAM reads the same tape whole
+    assert stt.raw_source('alsa_input.pci-0000_00_1f.3.capture.0.0') == \
+        'alsa_input.pci-0000_00_1f.3.capture.0.0'
+    assert stt.raw_source(stt.ECHO_SOURCE) is None    # the canceller is not raw
+    assert stt.raw_source('alsa_output.pci-0000_00_1f.3.playback.0.0.monitor') is None
     stt._pactl_short = lambda what: ''
     assert stt.raw_source('effect_output.rnnoise') is None   # no second source: no spare ear
 finally:
@@ -57,11 +61,19 @@ assert stt.stt_wake_tail('Юми, просто болтовня ни о чем',
 assert stt.stt_wake_tail('Музыка играет, юми не слышно', spellings) is None
 
 # ---- a stop shout read from the raw mic must stop her, not wake her ----
-for stop in ('Юми стоп', 'юми, стоп', 'Ёми стоп!', 'Юми остановись'):
-    assert stt.stop_shout(stop, spellings), stop
+for stop in ('Стоп', 'стоп!', 'Юми стоп', 'юми, стоп', 'Ёми стоп!', 'Юми остановись',
+             'Захар стоп', 'юмистоп', 'я стоп', 'на стоп', 'а стоп'):
+    assert stt.stop_exact(stop, spellings | stt.variants('захар')), stop
 # a lyric with «стоп» in it is not a shout: it needs the name at the head
-assert not stt.stop_shout('Блин, стоп!', spellings)
-assert not stt.stop_shout('Напишите, что вы хотите, стоп', spellings)
+for talk in ('Блин, стоп!', 'Напишите, что вы хотите, стоп',
+             'твой стол на авито доставлять', 'дура круглый стол два',
+             'а зачем стоп', 'скажи стоп', 'стоп так нельзя', 'привет стоп',
+             'стоп музыка'):
+    assert not stt.stop_exact(talk, spellings), talk
+# the small ear's hear-say must not cut the music on its own: these were the
+# false stops in judge.log («стой», «место», «яме сток»)
+for talk in ('стой', 'место', 'яме сток', 'я место', 'листок', 'сто'):
+    assert not stt.stop_exact(talk, spellings), talk
 
 # ---- the dial is visible in both the app and the browser panel ----
 assert config.DEFAULT_SETTINGS['wake_stt_sweep'] is True
@@ -94,7 +106,10 @@ assert "('whisper', text)" not in worker
 assert wake_src.index('spare_model = self.whisper(lang, size)') < wake_src.index('with self.lock:')
 spare = wake_src.split('def spare_ear(', 1)[1].split('while time.monotonic()', 1)[0]
 assert 'read_tape(' not in spare
-assert 'stop_shout(' in spare
+assert 'stop_exact(' in spare
 assert "stop_result(text, 'LISTENING' if woken else 'SLEEP')" in spare
+# a 6 s slice may hold a whole sentence from a video: fuzzy one-letter matches
+# across it would stop on «стол» («твой стол на авито»), so the spare ear is strict
+assert 'stop_at(' not in spare
 
 print('stt sweep: ok')

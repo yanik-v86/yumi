@@ -627,6 +627,12 @@ class PanelMixin:
             b.requests.append(('wake_set', bool(self.settings.get('wake_ears'))))
             if not self.settings.get('wake_ears'):
                 b.conversation_close('wake off')
+        if ('wake_word' in patch and old.get('wake_word') != self.settings.get('wake_word')
+                and self.settings.get('wake_ears', True)):
+            # the waiting ear took the old name(s) with it: restart the wait so a
+            # new list of names is heard now, not after the current 120 s window
+            self.wake_set(False)
+            self.wake_set(True)
         if 'conversation_mode' in patch and not self.settings.get('conversation_mode'):
             b.conversation_close('setting')
         if 'speaker_verify' in patch and bool(old.get('speaker_verify')) != bool(

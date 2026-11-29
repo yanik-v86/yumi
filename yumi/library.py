@@ -12,6 +12,7 @@ No new dependencies: the web is urllib, the tags are mutagen when it happens
 to be installed, the index lives in ~/.cache/yumi/library.json.
 """
 
+import hashlib
 import json
 import os
 import random
@@ -107,8 +108,13 @@ class Jellyfin:
         """an address is written down at all"""
         return bool(self.base)
 
-    def available(self, timeout=1.5):
-        """the server answers at its door: a plain TCP knock, no requests yet"""
+    def available(self, timeout=0.35):
+        """the server answers at its door: a plain TCP knock, no requests yet.
+
+        A home server answers in milliseconds; a dead address used to hold a
+        spoken «включи музыку» for 1.5 s (twice, with the server's mpd), before
+        a single note or answer was heard. Keep the knock short.
+        """
         try:
             u = urllib.parse.urlparse(self.base)
             port = u.port or (443 if u.scheme == 'https' else 80)
@@ -408,7 +414,7 @@ class ServerMpd:
         """an address is written down at all"""
         return bool(self.host)
 
-    def available(self, timeout=1.5):
+    def available(self, timeout=0.35):
         """the server answers at its door: a plain TCP knock, no requests yet"""
         try:
             with socket.create_connection((self.host, int(self.port)),
@@ -469,23 +475,54 @@ class ServerMpd:
         return random.sample(tracks, min(limit, len(tracks)))
 
 
+_PICK_TTL = 15.0                    # s; a spoken «включи музыку» must not knock twice
+_pick_cache = {'key': '', 't': 0.0, 'value': None}
+
+
+def _pick_fingerprint(settings):
+    """a hash of the doors only — no address or key is kept in the open"""
+    raw = '\x1f'.join(str((settings or {}).get(k) or '') for k in (
+        'music_source', 'music_jellyfin', 'music_jellyfin_user',
+        'music_jellyfin_password', 'music_jellyfin_key',
+        'music_server', 'music_stream'))
+    return hashlib.sha1(raw.encode('utf-8')).hexdigest()
+
+
 def pick(settings):
     """which library she reads now, the chain of the chain's wishes: Jellyfin
     when it is written down, awake and logged in; the mpd on the server
     (music_server) when Jellyfin sleeps — the same disk, another door; her own
     folders the rest of the time. A source named by hand («Jellyfin» or «my
-    folders») is obeyed, only the dead one steps aside"""
+    folders») is obeyed, only the dead one steps aside.
+
+    The knock at the doors is remembered for a few seconds: the same settings
+    must not cost two TCP timeouts on every music wish.
+    """
+    key = _pick_fingerprint(settings)
+    now = time.monotonic()
+    if (_pick_cache['value'] is not None and _pick_cache['key'] == key
+            and now - _pick_cache['t'] < _PICK_TTL):
+        return _pick_cache['value']
+
     want = str(settings.get('music_source') or 'auto')
     jf = Jellyfin(settings)
     if want != 'local' and jf.ok() and jf.available():
         if jf.auth():
-            return 'jellyfin', jf
+            result = ('jellyfin', jf)
+            _pick_cache.update(key=key, t=now, value=result)
+            return result
     if want == 'jellyfin' and jf.ok() and jf.available() and jf.auth():
-        return 'jellyfin', jf
+        result = ('jellyfin', jf)
+        _pick_cache.update(key=key, t=now, value=result)
+        return result
     srv = ServerMpd(settings)
     if want == 'auto' and srv.ok() and srv.available():
-        return 'server', srv
-    return 'local', Local(settings)
+        result = ('server', srv)
+        _pick_cache.update(key=key, t=now, value=result)
+        return result
+    result = ('local', Local(settings))
+    _pick_cache.update(key=key, t=now, value=result)
+    return result
 
 
 def resolve(settings, kind, query=''):

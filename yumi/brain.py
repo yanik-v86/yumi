@@ -1643,7 +1643,9 @@ class Brain(Extras):
             else:
                 self.say('heard_nothing')
             return
-        if stop_command(text):             # «стоп» overrides everything, even her own voice
+        # «стоп» overrides everything, even her own voice. drop_name() has taken
+        # the head off, but the hear-say spellings still count for a joined shout.
+        if stop_command(text, _wake_spellings(self.settings.get('wake_word'))):
             self.stop_all()
             return
         gate_active = (followup and isinstance(speaker, dict)
@@ -2697,6 +2699,7 @@ class Brain(Extras):
     def stop_all(self):
         """«стоп»: everything she was busy with stops now — her line mid-word, her
         waiting for a phrase, her thinking, the music and the timer's chime"""
+        _mind_log('stop_all')
         self.bubble = None
         self.talk_until = self.now
         self.thinking = False
@@ -3826,8 +3829,10 @@ class Brain(Extras):
 
 
 # «стоп» is heard by two ears: the wake word wait (stt_daemon's own process) and the
-# click-listen (here, a different process). One shared stop_at, so both are as kind.
-from .stt_daemon import stop_at as stop_command
+# click-listen (here, a different process). One shared strict reader: only a whole
+# stop word (with an optional name in front) cuts the music — «место» from a video
+# must not. The big ear hears a real shout under the music, so no guessing here.
+from .stt_daemon import stop_exact as stop_command
 
 
 MUSIC_WORDS = frozenset((
@@ -3906,38 +3911,77 @@ def named_voice_label(label):
     return '' if voices.is_generic_label(text) else text
 
 
+def _wake_words(word):
+    """every name in the wake_word setting: «Юми, Юме, Захар» is three names.
+
+    The old single-word settings stay as they were; a comma (or a semicolon)
+    splits the list. Every consumer — the ears, the mind, the control panel —
+    uses this one reading, so a name is never left behind in one of them.
+    """
+    parts = str(word or '').replace(';', ',').split(',')
+    names = [' '.join(nlu.normalize(p)) for p in parts if p.strip()]
+    return [n for n in names if n] or ['юми']
+
+
 def _wake_spellings(word):
-    """every spelling the ears may write for her name: the fixed hear-say list and
-    the ones learned from live sessions (yumi/stt_daemon.py keeps that book). The
-    import is lazy so the mind stays importable without the ears' dependencies."""
+    """every spelling the ears may write for any of her names: the fixed hear-say
+    list and the ones learned from live sessions (yumi/stt_daemon.py keeps that
+    book). The import is lazy so the mind stays importable without the ears'
+    dependencies."""
+    out = set()
     try:
         from . import stt_daemon
-        return stt_daemon.variants(word) | stt_daemon.hearsay_load(word)
+        for name in _wake_words(word):
+            out |= stt_daemon.variants(name) | stt_daemon.hearsay_load(name)
     except Exception:                       # noqa: BLE001 - an optional reader, never fatal
-        return set()
+        pass
+    return out
 
 
 def _wake_head(token, word):
-    """True when the first word of a heard phrase is her name, however the ears
-    bent it: «юми», «юмию» (one letter), or a hear-say like «юный» / «юлий» that
-    vosk writes when the name is quiet or the room is loud. Only one token is
-    judged here — a name deep in the phrase is somebody's talking, not her cue."""
+    """True when the first word of a heard phrase is any of her names, however
+    the ears bent it: «юми», «юмию» (one letter), or a hear-say like «юный» /
+    «юлий» that vosk writes when the name is quiet or the room is loud. Only
+    one token is judged here — a name deep in the phrase is somebody's talking,
+    not her cue."""
     if not token:
         return False
-    if _near1(token, word):
-        return True
-    return any(_near1(token, heard) for heard in _wake_spellings(word))
+    for name in _wake_words(word):
+        head = volume_tokens(name)
+        first = head[0] if head else 'юми'
+        if _near1(token, first) or any(_near1(token, s) for s in _wake_spellings(name)):
+            return True
+    return False
+
+
+_LEAD_NOISE = frozenset(('на', 'а', 'ну', 'и', 'да', 'так', 'вот', 'эй', 'ой',
+                        'алло', 'ладно', 'хорошо', 'просто'))
+
+
+def _lead_noise_count(parts, word):
+    """a stray particle left over from the previous phrase («на», «а», «ну»)
+    may sit before the name on the tape. Drop it only when a name follows, so
+    «на юми включи музыку» stays a music wish — not a search for a song «на»."""
+    if len(parts) < 2:
+        return 0
+    heads = [volume_tokens(p) for p in parts[:2]]
+    head = heads[0][0] if heads[0] else ''
+    follower = heads[1][0] if heads[1] else ''
+    return 2 if head in _LEAD_NOISE and follower and _wake_head(follower, word) else 0
 
 
 def drop_name(text, word='юми'):
-    """the phrase without her name at the head: the ears' readings sometimes keep
-    it («Юми, время!», «юмию время», «юный время») — whisper leans on the name so
-    hard it will not let go. Only the first word is judged: a name deep in the
-    phrase is somebody's talking, not her cue"""
+    """the phrase without any of her names at the head: the ears' readings
+    sometimes keep it («Юми, время!», «юмию время», «юный время») — whisper leans
+    on the name so hard it will not let go. Only the first word is judged: a name
+    deep in the phrase is somebody's talking, not her cue"""
     toks = volume_tokens(text)
-    w = volume_tokens(word)
-    if toks and _wake_head(toks[0], w[0] if w else 'юми'):
+    if toks and _wake_head(toks[0], word):
         toks = toks[1:]
+    else:
+        noise = _lead_noise_count(toks, word)
+        if noise:
+            toks = toks[noise:]
     return ' '.join(toks)
 
 
@@ -3948,9 +3992,12 @@ def strip_wake_raw(text, word='юми'):
     if not parts:
         return ''
     head = volume_tokens(parts[0])
-    wake = volume_tokens(word)
-    if head and wake and _wake_head(head[0], wake[0] if wake else 'юми'):
+    if head and _wake_head(head[0], word):
         parts = parts[1:]
+    else:
+        noise = _lead_noise_count(parts, word)
+        if noise:
+            parts = parts[noise:]
     return ' '.join(parts)
 
 

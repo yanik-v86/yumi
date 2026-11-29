@@ -505,16 +505,24 @@ def echo_ready(mic=None):
 
 
 def raw_source(mic=None):
-    """the un-denoised capture source, when the chosen mic is a cleaned end.
+    """a source for the spare wake ear: a plain capture beside a denoised end,
+    or the chosen raw mic itself.
 
     rnnoise keeps the room pleasant but under loud music it swallows a quiet
-    name: the trained ear and the small one then hear lyrics instead of «Юми».
-    The spare wake ear needs the sound the microphone actually caught, so find
-    a plain capture source beside the chosen one. A raw mic already chosen
-    needs no second reader: None says 'use the main ring'.
+    name: the trained ear and the small one then hear lyrics instead of «Юми»
+    or «стоп». The spare ear needs the sound the microphone actually caught.
+    Beside a denoised end that is the plain source under it; a raw mic already
+    is plain and PipeWire gives the same source to a second reader. None says
+    there is nothing usable (the canceller's own end, a monitor, no mic).
     """
     name = str(mic or '')
-    if not name or 'rnnoise' not in name and 'effect_output' not in name:
+    if not name or name == ECHO_SOURCE or '.monitor' in name:
+        return None
+    if 'rnnoise' not in name and 'effect_output' not in name:
+        # a raw capture source feeds a second reader too: the selected STT must
+        # keep hearing a bare «стоп» while vosk is busy with the lyrics
+        if name.startswith('alsa_input.') or 'capture' in name or 'input' in name:
+            return name
         return None
     plain = []
     for line in _pactl_short('sources').splitlines():
@@ -884,6 +892,21 @@ _LAT = {'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ё': 
         'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u', 'ф': 'f', 'х': 'h', 'ц': 'ts',
         'ч': 'ch', 'ш': 'sh', 'щ': 'sh', 'ы': 'y', 'ь': '', 'ъ': '', 'э': 'e', 'ю': 'yu',
         'я': 'ya'}
+
+
+def wake_words(value):
+    """every name in the wake_word setting: «Юми, Юме, Юмэ, Захар» is four names.
+
+    A single word (the old setting) stays a one-item list. A comma (or a
+    semicolon) separates the names; the trained ear still knows only its one
+    model, while the text ears read every name here.
+    """
+    words = []
+    for part in str(value or '').replace(';', ',').split(','):
+        name = ' '.join(part.split()).lower().replace('ё', 'е')
+        if name:
+            words.append(name)
+    return words or ['юми']
 
 
 def variants(word):
@@ -1310,6 +1333,45 @@ def stop_mush(text, spellings=()):
             if near(tok, s + 'стоп', 2) <= 2:
                 return True             # «юмистоп»: the pause drowned, one word stands
     return False
+
+
+_STOP_LEAD = frozenset(('я', 'на', 'а', 'ну', 'и', 'да', 'вот', 'ой', 'эй',
+                        'так', 'ещё', 'еще'))
+
+
+def stop_exact(text, spellings=()):
+    """A shout and nothing else: an exact stop word, with at most one of her
+    names in front. The small ear writes «стой» for the lyrics and «место» for
+    a glued «юмистоп»; the wide hear-say rules used to let both cut the music.
+    The spare GigaAM ear reads a clear «стоп» under music, so a real shout does
+    not need a one-letter forgiveness here — talk from a video does not stop.
+    A stray particle before the word («я стоп», «на стоп») is forgiven: it is
+    the tail of the previous phrase, and waiting for another final cost four
+    seconds in the live log.
+    """
+    clean = str(text or '').lower().replace('ё', 'е')
+    toks = [t.strip('.,!?"«»…:;()[]') for t in re.split(r'[\s\-—]+', clean)]
+    toks = [t for t in toks if t]
+    if not toks:
+        return False
+    words = _stop_words()
+    if ' '.join(toks) in words:         # a stop word the user added may be a phrase
+        return True
+    if len(toks) > 2:
+        return False
+    if len(toks) == 2:
+        name, cmd = toks
+        named = spellings and (name in spellings
+                               or any(near(name, s, 1) <= 1 for s in spellings))
+        if not (named or name in _STOP_LEAD):
+            return False
+        toks = [cmd]
+    word = toks[0]
+    if word in words:
+        return True
+    # the pause may drown so that the name and the stop arrive as one word, but
+    # the join must be exact: «место» is a place, not «юмистоп»
+    return any(word == s + w for s in spellings for w in words)
 
 
 def quick_volume(text, spellings=()):
@@ -2005,9 +2067,14 @@ class Ears:
         name, cmd = recorder_cmd(echo or mic)
         if not name:
             raise RuntimeError('no parecord, pw-record or arecord for the microphone')
-        word = ' '.join(str(word).split()).lower() or 'юми'
+        words = wake_words(word)            # one name, or «Юми, Юме, Захар»
+        word = words[0]
         diag = Diag(diag or judge_log)      # the book of doubts: diag=1 or the diary switch
-        spellings = variants(word) | hearsay_load(word)    # the stop's glued heads («юмистоп»)
+        # all the names share one spelling book: «Юми стоп», «Захар стоп» and a
+        # hearsay «юный» all count, whichever of them was said
+        spellings = set()
+        for named in words:             # do not shadow the recorder's name below
+            spellings |= variants(named) | hearsay_load(named)
         hints = [str(h) for h in (hints or ()) if str(h).strip()][:64]   # actions.json's voice
         if self.busy:                       # a wake or a listen already owns the mic:
             return {'woke': False, 'text': None}   # answer at once, before anything runs
@@ -2017,8 +2084,9 @@ class Ears:
         ring = bytearray()
         wake_pcm = b''                   # the tape the phrase ear read, for the voice print
         RING_MAX = RATE * 8 * 2          # 8 s of s16 mono
-        # a denoised mic may swallow the name under music: keep a reader on the
-        # untouched one for the spare phrase ear. A raw mic needs no second ring.
+        # A denoised mic may swallow the name under music: keep a reader on the
+        # untouched one for the spare phrase ear. A raw mic gets a second reader
+        # too: GigaAM must hear a bare «стоп» while vosk reads the lyrics.
         sweep_mic = raw_source(mic) if (TUNE['wake_stt_sweep']
                                        and name in ('pw-record', 'parecord')) else None
         sweep_proc = None
@@ -2400,7 +2468,10 @@ class Ears:
                         return None
                     if not text:
                         return None
-                    if stop_shout(text, spellings):
+                    # the 6 s slice can hold a whole sentence from the video,
+                    # so only a stop and nothing else counts here — «твой стол
+                    # на авито» must never cut the music
+                    if stop_exact(text, spellings):
                         judge_note(f'STT sweep STOP ({text!r}) by={ear}')
                         return stop_result(text, 'LISTENING' if woken else 'SLEEP')
                     if woken:
@@ -2525,7 +2596,7 @@ class Ears:
                         if rec is not None and rec.AcceptWaveform(chunk):
                             words = ' '.join(json.loads(
                                 rec.FinalResult() or '{}').get('text', '').split())
-                            if stop_shout(words, spellings):
+                            if stop_exact(words, spellings):
                                 return stop_result(words, 'SPEAKING')
                         was_muted = True
                         continue
@@ -2566,8 +2637,12 @@ class Ears:
                                 del vosk_said[:-20]  # only the recent phrases stay
                         else:
                             words = json.loads(rec.PartialResult() or '{}').get('partial', '')
-                        if stop_at(words) or stop_mush(words, spellings):
-                            if not woken or stop_shout(words, spellings):
+                        if stop_exact(words, spellings):
+                            # only a finalised segment counts when she is all ears:
+                            # the small ear writes «сто» for a half-heard song, and
+                            # that must not cut the music. A real shout finalises
+                            # quickly enough, and GigaAM hears it whole under music.
+                            if not woken or final:
                                 if woken and words:
                                     # the stop ear finalised a segment while we were
                                     # listening for a phrase: the early return skips

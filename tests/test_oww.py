@@ -224,7 +224,7 @@ assert "'fallback': bool(res.get('fallback'))" in src_stt, 'the /wake answer dro
 # ---- канал стопа и mute в wake(): разделы 8 и 9 ТЗ ----
 wake_src = src_stt.split('def wake(self, lang', 1)[1].split('def stop(self', 1)[0]
 assert 'if muted():' in wake_src, 'the wake must honor the mute (her own voice on the air)'
-assert 'stop_shout(words, spellings)' in wake_src, '«стоп» must cut through the mute'
+assert 'stop_exact(words, spellings)' in wake_src, '«стоп» must cut through the mute'
 assert 'read_tape' in wake_src, 'the phrase after the name must go to STT'
 assert 'bytearray(ring[-lead:])' in wake_src, 'the phrase head must come off the ring'
 assert 'elif ear_oww is None' in wake_src, 'vosk fallback: wake_ear vosk must not be deaf'
@@ -248,7 +248,7 @@ assert stt.note_command('запиши заметку купить молоко')
 assert stt.note_command('find my last note')
 assert not stt.note_command('включи музыку')
 assert not stt.note_command('как дела')
-assert "if not woken or stop_shout(words, spellings)" in wake_src, \
+assert "if not woken or final:" in wake_src, \
     'already listening, «останови музыку» is a command, not a stop'
 # ---- ухо фразы: Nemotron первым, whisper фоллбэком, Vosk последним ----
 assert 'stt_fast' not in wake_src, \

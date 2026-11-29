@@ -8,6 +8,7 @@ import time
 from gi.repository import GLib
 
 from yumi import addressing, chat, config, ears, memory, music, notes, speaker as voices, system, tts, voice
+from yumi.brain import _mind_log
 
 
 _PROFILE_FIELD_STOP = frozenset((
@@ -61,6 +62,8 @@ class SensesMixin:
 
     DUCK_LEVEL = 30                 # percent, while the ears wait for the phrase after her name
     DUCK_BACK_MS = 12000            # the loudness comes back this long after the name went by
+    WAKE_BUSY_WAIT_S = 3.0          # an answer may land just after the daemon returns
+    WAKE_SEND_RETRIES = 10          # last-moment checks, 100 ms apart, on the GTK thread
 
     # ---- her voice: 8-bit blips, or a real one from a local Silero (yumi/tts.py)
     def _voice_state(self):
@@ -432,6 +435,36 @@ class SensesMixin:
         except Exception:
             pass
 
+    def _wake_wait_free(self, b, gen):
+        """hold a recognised phrase while the previous answer finishes.
+
+        The daemon can spend seconds confirming the name; by the time it
+        answers, the mind may still be busy with the phrase before this one.
+        The words were already heard, so they must not vanish silently.
+        """
+        deadline = time.monotonic() + self.WAKE_BUSY_WAIT_S
+        while (self.wake_on and gen == self.wake_gen and time.monotonic() < deadline):
+            if not (b.thinking or b.listening):
+                return True
+            time.sleep(0.1)
+        return (self.wake_on and gen == self.wake_gen
+                and not (b.thinking or b.listening))
+
+    def _wake_send(self, t, a, f, s, gen, tries=0):
+        """hand the heard phrase to the brain on the GTK thread; if an answer
+        landed in the last few milliseconds, wait for it instead of losing t"""
+        if not self.wake_on or gen != self.wake_gen:
+            return False
+        b = self.brain
+        if b.thinking or b.listening:
+            if tries < self.WAKE_SEND_RETRIES:
+                GLib.timeout_add(100, lambda: self._wake_send(t, a, f, s, gen, tries + 1))
+                return False
+            _mind_log('wake phrase dropped: brain stayed busy')
+            return False
+        self.ev(lambda br: br.wake_up(t, a, f, speaker=s))
+        return False
+
     def wake_set(self, on):
         """the wake word: while it is on, a loop keeps the daemon listening for her name
         and, the moment it passes by, the phrase that follows goes straight to her mind"""
@@ -521,7 +554,15 @@ class SensesMixin:
                     continue            # the ears are away
                 if res.get('stop'):
                     # «стоп» overrides everything: even mid-word, asleep or thinking
+                    # Cut the sound here, in the ear's own thread: the brain's
+                    # stop_all is marshalled through GLib and may arrive a beat
+                    # late, and a browser video does not wait for that beat.
+                    _mind_log('stop word from the ears: cutting sound')
+                    self.hush()         # her own line dies here, not a GLib beat later
+                    # Queue the mind's stop before touching playerctl: a D-Bus
+                    # answer may take seconds, and «тишина» must not wait for it
                     GLib.idle_add(lambda: self.ev(lambda b: b.stop_all()) and False)
+                    music.music_control('stop')
                     continue
                 if res.get('cmd'):
                     # «тише» / «громче» без имени: тот же путь, что у «стоп» —
@@ -541,7 +582,15 @@ class SensesMixin:
                 spk = res.get('speaker')        # optional: a profile from the name's voice
                 GLib.idle_add(self.duck_begin)   # her name passed: quiet now, whatever comes
                 if b.thinking or b.listening:
-                    continue            # she got busy in those seconds: the word is spent
+                    # The mind was still busy with the previous phrase when the
+                    # daemon returned.  The words after her name are already
+                    # recognised: give the finishing answer a moment instead of
+                    # throwing the new phrase away in silence.
+                    _mind_log('wake phrase held: previous answer still in flight')
+                    if not self._wake_wait_free(b, gen):
+                        _mind_log('wake phrase dropped: mind stayed busy')
+                        continue
+                    _mind_log('wake phrase released after the answer')
                 # the name was heard: she wakes at once, but stays at the edge until
                 # her answer has both first words and first sound (reveal_answer)
                 GLib.idle_add(lambda: self.ev(
@@ -551,7 +600,7 @@ class SensesMixin:
                 if tail:
                     # name + text already recognised: pass the whole phrase straight to the brain
                     GLib.idle_add(lambda t=tail, a=alt, f=fb, s=spk:
-                                  self.ev(lambda br: br.wake_up(t, a, f, speaker=s)) and False)
+                                  self._wake_send(t, a, f, s, gen) and False)
                 else:
                     # «юми» без текста: ухо openWakeWord только имя ловит,
                     # команда за ней теряется — слушаем фразу, которая пошла после имени
@@ -567,15 +616,15 @@ class SensesMixin:
                         cmd_spk = cmd.get('speaker') or spk
                         if said:
                             GLib.idle_add(lambda t=said, v=vtxt, s=cmd_spk:
-                                          self.ev(lambda br: br.wake_up(t, v, speaker=s)) and False)
+                                          self._wake_send(t, v, False, s, gen) and False)
                         else:
                             # silence after the name: she asks what you wanted
-                            GLib.idle_add(lambda s=cmd_spk: self.ev(
-                                lambda br: br.wake_up('', speaker=s)) and False)
+                            GLib.idle_add(lambda s=cmd_spk:
+                                          self._wake_send('', '', False, s, gen) and False)
                     else:
                         # ears unavailable: fall back to asking
-                        GLib.idle_add(lambda s=spk: self.ev(
-                            lambda br: br.wake_up('', speaker=s)) and False)
+                        GLib.idle_add(lambda s=spk:
+                                      self._wake_send('', '', False, s, gen) and False)
 
         self.wake_thread = threading.Thread(target=work, daemon=True)
         self.wake_thread_gen = gen
