@@ -207,50 +207,55 @@ export function render(view, ctx) {
           text: `${L('По умолчанию', 'Default')}: ${rec.default_model}` }) : null));
   }
 
+  // The fallback form is built once and then only synced from the status.
+  // Rebuilding it on every SSE/status event threw away the provider the user
+  // had just picked but not saved yet.
+  let fb = null;
+
   function fallbackCard() {
     const settings = ctx.status?.settings || {};
-    const llmInfo = ctx.status?.runtime?.llm || {};
-    const info = llmInfo.fallback || {};
     const provider = el('select');
-    provider.append(el('option', { value: '', text: L('выкл', 'off') }));
-    for (const rec of providers.filter((p) => p.enabled !== false)) {
-      provider.append(el('option', { value: rec.id, text: rec.name || rec.id }));
-    }
-    provider.value = settings.chat_fallback_provider || '';
-
     const model = el('select');
     const delay = el('input', { type: 'number', min: '0.2', max: '10', step: '0.2',
       value: String(settings.chat_fallback_after ?? 1.2) });
-    let chosenModel = settings.chat_fallback_model || '';
+    const note = el('p', { class: 'card-hint' });
+    const healthNote = el('p', { class: 'card-hint' });
+    fb = { provider, model, delay, note, healthNote,
+      chosenModel: settings.chat_fallback_model || '', dirty: false };
+
+    function fillProviders() {
+      const keep = fb.dirty ? provider.value : (settings.chat_fallback_provider || '');
+      provider.replaceChildren();
+      provider.append(el('option', { value: '', text: L('выкл', 'off') }));
+      for (const rec of providers.filter((p) => p.enabled !== false)) {
+        provider.append(el('option', { value: rec.id, text: rec.name || rec.id }));
+      }
+      provider.value = [...provider.options].some((o) => o.value === keep) ? keep : '';
+    }
 
     function fillModels() {
       const rec = providers.find((p) => p.id === provider.value) || {};
       const names = [...new Set([...(rec.models || []), rec.default_model].filter(Boolean))];
+      const keep = fb.chosenModel;
       model.replaceChildren();
       model.append(el('option', { value: '',
         text: L('модель по умолчанию', 'default model') }));
       for (const name of names) model.append(el('option', { value: name, text: name }));
-      model.value = names.includes(chosenModel) ? chosenModel : '';
+      model.value = names.includes(keep) ? keep : '';
     }
-    fillModels();
-    provider.addEventListener('change', () => { chosenModel = ''; fillModels(); });
 
-    const note = el('p', { class: 'card-hint', text: info.ready
-      ? L(`Резерв готов: ${info.resolved?.name || info.resolved?.provider} / ${info.resolved?.model}`,
-          `Fallback ready: ${info.resolved?.name || info.resolved?.provider} / ${info.resolved?.model}`)
-      : L('Резерв выключен: основная модель отвечает одна.',
-          'Fallback is off: only the main model answers.') });
-    const down = llmInfo.health?.main === false;
-    const healthNote = el('p', { class: 'card-hint', text: down
-      ? L('Основная модель не ответила в последний раз — следующую фразу сразу получит резерв.',
-          'The main model stayed silent last time — the next phrase goes straight to the fallback.')
-      : L('Если основная замолчит, резерв подключится без лишней проверки.',
-          'If the main model goes silent, the fallback joins without an extra probe.') });
-    const phrases = llmInfo.quick_phrases || [];
-    const quickNote = el('p', { class: 'card-hint', text: phrases.length
-      ? L(`Без модели: ${phrases.slice(0, 8).join(', ')}…`,
-          `No model for: ${phrases.slice(0, 8).join(', ')}…`)
-      : L('Мгновенные ответы выключены.', 'Instant replies are off.') });
+    fb.fillProviders = fillProviders;
+    fb.fillModels = fillModels;
+    fillProviders();
+    fillModels();
+    provider.addEventListener('change', () => {
+      fb.dirty = true;
+      fb.chosenModel = '';
+      fillModels();
+      syncFallback();
+    });
+    model.addEventListener('change', () => { fb.dirty = true; fb.chosenModel = model.value; });
+    delay.addEventListener('input', () => { fb.dirty = true; });
 
     return el('section', { class: 'card' },
       el('div', { class: 'row between' }, el('h3', {
@@ -264,7 +269,6 @@ export function render(view, ctx) {
             'Seconds of silence before the fallback joins.'))),
       note,
       healthNote,
-      quickNote,
       button(L('Сохранить резерв', 'Save fallback'), {
         iconName: 'check', kind: 'btn-primary', onClick: async () => {
           try {
@@ -274,6 +278,7 @@ export function render(view, ctx) {
               chat_fallback_model: model.value,
               chat_fallback_after: Number.isFinite(after) && after > 0 ? after : 1.2,
             });
+            fb.dirty = false;
             await ctx.refreshStatus();
             toast(L('Резерв сохранён', 'Fallback saved'), 'good');
           } catch (err) {
@@ -285,8 +290,32 @@ export function render(view, ctx) {
       }));
   }
 
+  function syncFallback() {
+    if (!fb) return;
+    const settings = ctx.status?.settings || {};
+    const llmInfo = ctx.status?.runtime?.llm || {};
+    const info = llmInfo.fallback || {};
+    fb.fillProviders();
+    if (!fb.dirty) {
+      fb.chosenModel = settings.chat_fallback_model || '';
+      fb.delay.value = String(settings.chat_fallback_after ?? 1.2);
+    }
+    fb.fillModels();
+    fb.note.textContent = info.ready
+      ? L(`Резерв готов: ${info.resolved?.name || info.resolved?.provider} / ${info.resolved?.model}`,
+          `Fallback ready: ${info.resolved?.name || info.resolved?.provider} / ${info.resolved?.model}`)
+      : L('Резерв выключен: основная модель отвечает одна.',
+          'Fallback is off: only the main model answers.');
+    fb.healthNote.textContent = llmInfo.health?.main === false
+      ? L('Основная модель не ответила в последний раз — следующую фразу сразу получит резерв.',
+          'The main model stayed silent last time — the next phrase goes straight to the fallback.')
+      : L('Если основная замолчит, резерв подключится без лишней проверки.',
+          'If the main model goes silent, the fallback joins without an extra probe.');
+  }
+
   async function draw() {
-    fallbackBox.replaceChildren(fallbackCard());
+    if (!fb) fallbackBox.replaceChildren(fallbackCard());
+    else syncFallback();
     list.replaceChildren();
     if (!providers.length) {
       list.append(emptyBox(L('Провайдеров пока нет.', 'There are no providers yet.')));
@@ -316,9 +345,7 @@ export function render(view, ctx) {
   );
 
   const offEvent = ctx.onEvent('llm', () => { load().catch(errToast); });
-  const offStatus = ctx.onStatus ? ctx.onStatus(() => {
-    fallbackBox.replaceChildren(fallbackCard());
-  }) : null;
+  const offStatus = ctx.onStatus ? ctx.onStatus(() => syncFallback()) : null;
   load().catch(errToast);
   return () => { offEvent(); if (offStatus) offStatus(); };
 }

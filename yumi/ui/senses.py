@@ -933,6 +933,24 @@ class SensesMixin:
             prompt = chat.system_prompt(lang, sassy, s)
             full = [{'role': 'system', 'content': prompt}] + hist
 
+            # A taught instant line is one short sentence.  Sending it through the
+            # token stream used to leave it silent: there are no punctuation marks
+            # to cut a segment, and the stream ended before TTS was ready, so the
+            # next phrase dropped the pending voice.  Give it the normal `replied`
+            # path instead — one text, one voice, no model request behind it.
+            instant = chat.quick_reply(s, full)
+            if instant is not None:
+                GLib.idle_add(lambda: self.ev(lambda b: b.replied(instant)) and False)
+                if s.get('chat_memory', True) and bool(s.get('sassy')) == sassy:
+                    def _remember_instant():
+                        try:
+                            memory.remember('user', user_text, s, tag=tag)
+                            memory.remember('assistant', instant, s, tag=tag)
+                        except Exception:
+                            pass
+                    threading.Thread(target=_remember_instant, daemon=True).start()
+                return
+
             if not use_stream:
                 reply = chat.ask(s, full)
                 GLib.idle_add(lambda: self.ev(lambda b: b.replied(reply)) and False)

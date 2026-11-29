@@ -573,12 +573,14 @@ added there (`chat_fallback_provider` / `chat_fallback_model`, or just the built
 **Settings → Her mind**). Empty provider means "no fallback". The main model starts at once;
 if it stays silent for **Fallback delay** (1.2 s by default), the second model joins and the
 first real token wins — both for the voice and the web chat. The losing request is closed.
-A grown local table (`chat_quick`, ~30 exact phrases in each language — greetings,
-acknowledgements, «how are you», goodbyes; «Юми, привет» counts as «привет») is answered
-instantly with no model request at all; turn it off if you want the model to handle even
-those. The panel shows the phrase list and the last provider health. If the main model
-went silent on the last request, Yumi remembers that for 10 s and sends the next phrase
-**straight to the fallback** — no extra health probe, no waiting. Tool/command routing
+Optional **instant short replies** (`chat_quick`, **off by default**) answer ~30 exact
+greetings/acknowledgements without a model request. Enable them in the panel (
+**Settings → Her mind**), in GTK (**Her mind → Instant short replies**), or in
+`settings.json`; edit the phrases themselves in the `QUICK` table at the top of
+`yumi/chat.py`. When enabled, they are spoken through the normal answer path, so no
+model reply follows. The panel shows the last provider health. If the main model went silent on the last request, Yumi remembers
+that for 10 s and sends the next phrase **straight to the fallback** — no extra health
+probe, no waiting. Tool/command routing
 (actions.json, your own intents) still happens in `brain` before any model call. A slow
 memory lookup gives up after `embed_timeout` (0.6 s) and uses the light hashed recall
 instead, so the diary never holds up an answer.

@@ -145,29 +145,28 @@ finally:
     llm.ask_stream, llm.ask = orig_stream, orig_ask
 
 
-# ---- taught quick lines: no HTTP at all, in both the voice and the panel ----
+# ---- optional taught lines: off by default, editable in the QUICK table ----
 seen = []
 orig_llm_ask, orig_llm_stream = llm.ask, llm.ask_stream
 try:
     llm.ask = lambda *a, **k: seen.append('ask') or 'MODEL'
     llm.ask_stream = lambda *a, **k: (seen.append('stream'), iter(['MODEL']))[1]
-    ru = {'speech_lang': 'ru', 'chat_quick': True}
     talk = [{'role': 'system', 'content': 'you are Yumi'},
             {'role': 'user', 'content': ' привет! '}]
-    assert chat.ask(ru, talk) == 'Привет~'
-    assert list(chat.ask_stream(ru, talk)) == ['Привет~']
-    assert chat.ask(ru, [{'role': 'system', 'content': 'x'},
-                         {'role': 'user', 'content': 'Юми, привет!'}]) == 'Привет~'
-    assert chat.ask(ru, [{'role': 'system', 'content': 'x'},
-                         {'role': 'user', 'content': 'добрый вечер'}]) == 'Добрый вечер~'
-    assert len(chat.quick_phrases('ru')) >= 20 and 'привет' in chat.quick_phrases('ru')
-    assert not seen, 'a taught phrase still went to the model'
-    assert chat.ask(dict(ru, chat_quick=False), talk) == 'MODEL'
-    assert seen == ['ask']
-    # a bare ask (no conversation around it) is not a quick reply
+    off = {'speech_lang': 'ru'}
+    assert chat.ask(off, talk) == 'MODEL'              # default: no shortcut
+    assert list(chat.ask_stream(off, talk)) == ['MODEL']
+    assert seen == ['ask', 'stream']
+
     seen.clear()
-    assert chat.ask(ru, [{'role': 'user', 'content': 'привет'}]) == 'MODEL'
+    on = {'speech_lang': 'ru', 'chat_quick': True}
+    assert chat.ask(on, talk) == 'Привет~'
+    assert list(chat.ask_stream(on, talk)) == ['Привет~']
+    assert chat.ask(on, [{'role': 'system', 'content': 'x'},
+                         {'role': 'user', 'content': 'Юми, привет!'}]) == 'Привет~'
+    assert 'добрый вечер' in chat.quick_phrases('ru')
+    assert not seen, 'an enabled instant phrase still went to the model'
 finally:
     llm.ask, llm.ask_stream = orig_llm_ask, orig_llm_stream
 
-print('ok: fallback joins fast, first answer wins, taught lines need no model')
+print('ok: fallback joins fast, first answer wins, instant lines are optional')

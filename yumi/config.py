@@ -114,7 +114,7 @@ DEFAULT_SETTINGS = {
     'chat_fallback_provider': '',  # '' = off; id of a record in llm_providers
     'chat_fallback_model': '',     # '' = that provider's default model
     'chat_fallback_after': 1.2,    # s: wait this long for the first token, then race the fallback
-    'chat_quick': True,           # tiny greetings get a local line, no model request at all
+    'chat_quick': False,          # optional local answers; edit the QUICK table in yumi/chat.py
     # the registry is data, not code: the panel creates and edits its records,
     # GTK only switches between the enabled ones (see yumi/llm.py)
     'llm_providers': [
@@ -529,6 +529,8 @@ UI = {
         'embed_url': 'Embedding address', 'providers_hint': 'Providers are managed in the web panel',
         'chat_fallback_provider': 'Fallback provider', 'chat_fallback_model': 'Fallback model',
         'fallback_hint': 'The fallback joins if the main model stays silent',
+        'chat_quick': 'Instant short replies',
+        'quick_hint': 'Phrases are edited in yumi/chat.py, the QUICK table',
         'tap_ears': 'Write everything it hears (/tmp/yumi)',
         'stt_echo': 'Echo canceller (she never hears herself)',
         'speaker_verify': 'Recognise voices in a talk',
@@ -649,6 +651,8 @@ UI = {
         'providers_hint': 'Провайдеры настраиваются в веб-панели',
         'chat_fallback_provider': 'Резервный провайдер', 'chat_fallback_model': 'Резервная модель',
         'fallback_hint': 'Резерв подключается, если основная модель молчит',
+        'chat_quick': 'Мгновенные ответы',
+        'quick_hint': 'Фразы правятся в yumi/chat.py, таблица QUICK',
         'tap_ears': 'Записывать всё услышанное (/tmp/yumi)',
         'stt_echo': 'Подавление эха (не слышит себя)',
         'speaker_verify': 'Различать голоса в разговоре',

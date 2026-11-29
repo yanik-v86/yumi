@@ -563,9 +563,9 @@ class PanelMixin:
                              'after': llm.fallback_after(s),
                              'ready': bool(target),
                              'resolved': target},
-                'quick_replies': bool(s.get('chat_quick', True)),
+                'quick_replies': bool(s.get('chat_quick', False)),
                 'quick_phrases': (chat.quick_phrases(s.get('speech_lang', 'en'))
-                                  if s.get('chat_quick', True) else []),
+                                  if s.get('chat_quick', False) else []),
                 'health': {'main': llm.health(active),
                            'fallback': llm.health(target['provider']) if target else None},
                 'embed_timeout': _as_float(s.get('embed_timeout'), 0.6)}

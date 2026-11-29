@@ -150,9 +150,10 @@ def _think_filter():
     return llm.think_filter()
 
 
-# A tiny taught table: the phrases that need no mind at all.  They are answered
-# here, on the spot, so both the voice and the web panel get the same instant
-# line; everything else goes to the model (and to its fallback when one is set).
+# Optional instant answers.  EDIT HERE: the QUICK table below (one row per
+# exact phrase, ru/en).  Off by default (`chat_quick = False`): enable it in
+# the panel (Settings → Her mind) or in GTK (Her mind → Instant replies) when
+# you want these phrases answered locally, without any model request.
 QUICK = {
     'ru': {
         'привет': 'Привет~', 'приветик': 'Приветик~', 'приветки': 'Приветки~',
@@ -193,7 +194,7 @@ def _quick_key(text):
 
 def quick_reply(settings, history):
     """a fixed line for a taught phrase, or None to ask the model"""
-    if not (settings or {}).get('chat_quick', True):
+    if not (settings or {}).get('chat_quick', False):
         return None
     if not isinstance(history, (list, tuple)) or len(history) < 2:
         return None

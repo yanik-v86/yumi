@@ -589,6 +589,7 @@ class Brain(Extras):
                 'chat_fallback_model':
                     ([''] + llm.model_choices(self.settings, self.settings.get('chat_fallback_provider'))
                      if self.settings.get('chat_fallback_provider') else ['']),
+                'chat_quick': [False, True],
                 'chat_history_n': [2, 4, 6, 10, 16, 24],
                 'conversation_timeout_s': [5, 8, 10, 15, 20],
                 'conversation_gap_reset_min': [5, 15, 30, 60],
@@ -668,6 +669,8 @@ class Brain(Extras):
             return str(rec.get('name') or val or t('off'))
         if arg == 'chat_fallback_model':
             return str(val).split('/')[-1].split(':')[0] or t('n_a')
+        if arg == 'chat_quick':
+            return t('on') if val else t('off')
         return str(val)
 
     def toggle_pin(self):
@@ -1092,6 +1095,8 @@ class Brain(Extras):
                     ('set', 'chat_fallback_provider', t('chat_fallback_provider')),
                     ('set', 'chat_fallback_model', t('chat_fallback_model')),
                     ('hint', None, t('fallback_hint')),
+                    ('set', 'chat_quick', t('chat_quick')),
+                    ('hint', None, t('quick_hint')),
                     ('hint', None, t('providers_hint')),
                     ('menu', 'settings', t('back'))]
         elif kind == 'set_web':
