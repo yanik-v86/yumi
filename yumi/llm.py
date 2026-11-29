@@ -7,7 +7,10 @@ this file.  Secrets are read from :mod:`yumi.llm_keys` at request time; neither 
 key nor an endpoint ever appears in an error, a log line or an API answer.
 """
 import json
+import queue
 import re
+import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -155,6 +158,61 @@ def resolve(settings, provider_id=None):
     return {'provider': pid, 'url': str(rec.get('url') or ''),
             'key': llm_keys.get(pid), 'kind': str(rec.get('kind') or ''),
             'default_model': str(rec.get('default_model') or ''), 'model': model}
+
+
+def fallback_target(settings):
+    """the second model to try: only a provider already in the registry.
+
+    An empty model means that provider's default.  A target identical to the
+    active provider *and* model is ignored: a second copy of the same slow
+    request would not be a fallback.
+    """
+    s = settings or {}
+    pid = str(s.get('chat_fallback_provider') or '').strip()
+    rec = get(s, pid)
+    if not rec or not rec.get('enabled'):
+        return None
+    main = resolve(s)
+    model = str(s.get('chat_fallback_model') or '').strip() or rec['default_model']
+    if not model or (pid == main['provider'] and model == main['model']):
+        return None
+    return {'provider': pid, 'model': model, 'name': rec['name']}
+
+
+def fallback_after(settings):
+    """seconds of silence before the fallback joins the race"""
+    try:
+        return max(0.2, min(10.0, float((settings or {}).get('chat_fallback_after', 1.2))))
+    except (TypeError, ValueError):
+        return 1.2
+
+
+# ---- a small memory of who actually answered: no extra network probe ----
+_HEALTH = {}                 # provider id -> (monotonic time, answered?)
+_HEALTH_LOCK = threading.Lock()
+DOWN_FOR = 10.0              # s: a silent model is given this long to recover
+
+
+def mark_health(provider_id, answered):
+    """remember the outcome of a real request, not a separate health-check call"""
+    pid = str(provider_id or '')
+    if not pid:
+        return
+    with _HEALTH_LOCK:
+        _HEALTH[pid] = (time.monotonic(), bool(answered))
+
+
+def health(provider_id):
+    """True/False while fresh, None when there is no recent answer either way"""
+    hit = _HEALTH.get(str(provider_id or ''))
+    if not hit or time.monotonic() - hit[0] > DOWN_FOR:
+        return None
+    return hit[1]
+
+
+def clear_health():
+    with _HEALTH_LOCK:
+        _HEALTH.clear()
 
 
 # ---- the <think> filter: both the one-shot answer and the stream use it ----
@@ -407,6 +465,147 @@ def ask_stream(settings, messages, *, provider=None, model=None, timeout=90,
             resp.close()
         except Exception:
             pass
+
+
+def _race_start(stops, threads, slot, pid, provider, model, worker):
+    """launch one contender; the stop flag exists before the thread can read it"""
+    stop = threading.Event()
+    stops[slot] = stop
+    t = threading.Thread(target=worker, args=(slot, pid, provider, model, stop), daemon=True)
+    threads.append(t)
+    t.start()
+
+
+def _race_deadline(settings):
+    return time.monotonic() + fallback_after(settings)
+
+
+def ask_stream_with_fallback(settings, messages, *, timeout=90, tools=None, **opts):
+    """chunks from whichever contender speaks first.
+
+    The active model starts at once.  If it has not produced a usable token by
+    `chat_fallback_after`, a model picked from the same provider registry joins
+    the race; the first chunk wins and the other request is closed.  A model
+    that already went silent goes straight to the fallback — no extra health
+    request, just the memory of the last real attempt.  With no fallback chosen
+    this is exactly `ask_stream()` — no threads, no extra wait.
+    """
+    target = fallback_target(settings)
+    if not target:
+        yield from ask_stream(settings, messages, timeout=timeout, tools=tools, **opts)
+        return
+
+    main_pid = resolve(settings)['provider']
+    skip_main = health(main_pid) is False
+    q, stops, threads = queue.Queue(), {}, []
+
+    def worker(slot, pid, provider, model, stop):
+        gen = ask_stream(settings, messages, provider=provider, model=model,
+                         timeout=timeout, tools=tools, **opts)
+        emitted = False
+        try:
+            for chunk in gen:
+                if stop.is_set():
+                    return
+                emitted = True
+                q.put((slot, 'chunk', chunk))
+        except Exception:
+            pass
+        finally:
+            try:
+                gen.close()          # closes the HTTP response of the loser
+            except Exception:
+                pass
+            if not stop.is_set():    # a loser stopped on purpose is not "down"
+                mark_health(pid, emitted)
+            q.put((slot, 'done', ''))
+
+    def start(slot, pid, provider, model):
+        _race_start(stops, threads, slot, pid, provider, model, worker)
+
+    started_fb = skip_main
+    if skip_main:
+        start(1, target['provider'], target['provider'], target['model'])
+    else:
+        start(0, main_pid, None, None)
+    deadline = _race_deadline(settings)
+    winner, done = None, set()
+    expected = 1 if skip_main else 2
+    while True:
+        if winner is None and not started_fb and time.monotonic() >= deadline:
+            start(1, target['provider'], target['provider'], target['model'])
+            started_fb = True
+        try:
+            slot, kind, chunk = q.get(timeout=0.05)
+        except queue.Empty:
+            continue
+        if kind == 'done':
+            done.add(slot)
+            if winner is None and slot == 0 and not started_fb:
+                start(1, target['provider'], target['provider'], target['model'])
+                started_fb = True
+            if winner is not None and slot == winner:
+                break
+            if winner is None and len(done) >= expected:
+                break
+            continue
+        if winner is None:
+            winner = slot
+            for other, stop in stops.items():
+                if other != slot:
+                    stop.set()
+        if slot == winner and chunk:
+            yield chunk
+
+
+def ask_with_fallback(settings, messages, *, timeout=90, tools=None, **opts):
+    """one answer from the first contender to finish; '' when neither answered"""
+    target = fallback_target(settings)
+    if not target:
+        return ask(settings, messages, timeout=timeout, tools=tools, **opts)
+
+    main_pid = resolve(settings)['provider']
+    skip_main = health(main_pid) is False
+    q, stops, threads = queue.Queue(), {}, []
+
+    def worker(slot, pid, provider, model, stop):
+        text = ''
+        if not stop.is_set():
+            text = ask(settings, messages, provider=provider, model=model,
+                       timeout=timeout, tools=tools, **opts)
+        if not stop.is_set():
+            mark_health(pid, bool(text))
+        q.put((slot, text))
+
+    def start(slot, pid, provider, model):
+        _race_start(stops, threads, slot, pid, provider, model, worker)
+
+    started_fb = skip_main
+    if skip_main:
+        start(1, target['provider'], target['provider'], target['model'])
+    else:
+        start(0, main_pid, None, None)
+    deadline = _race_deadline(settings)
+    got = {}
+    expected = 1 if skip_main else 2
+    while True:
+        if not started_fb and time.monotonic() >= deadline:
+            start(1, target['provider'], target['provider'], target['model'])
+            started_fb = True
+        try:
+            slot, text = q.get(timeout=0.05)
+        except queue.Empty:
+            continue
+        got[slot] = text
+        if text:
+            for stop in stops.values():
+                stop.set()
+            return text
+        if slot == 0 and not started_fb:
+            start(1, target['provider'], target['provider'], target['model'])
+            started_fb = True
+        if len(got) >= expected:
+            return ''
 
 
 def _ndjson_chunk(line):

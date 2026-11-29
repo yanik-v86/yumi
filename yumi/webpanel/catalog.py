@@ -118,7 +118,9 @@ KEY_SECTION = {
     'timer_sound': 'sound', 'recolor': 'look', 'hue': 'look', 'scale': 'look',
     'outfit': 'look', 'ui_lang': 'language', 'speech_lang': 'language',
     'chat_provider': 'mind', 'chat_model': 'mind', 'chat_think': 'mind',
-    'llm_providers': 'mind', 'embed_url': 'mind',
+    'chat_fallback_provider': 'mind', 'chat_fallback_model': 'mind',
+    'chat_fallback_after': 'mind', 'chat_quick': 'mind',
+    'llm_providers': 'mind', 'embed_url': 'mind', 'embed_timeout': 'mind',
     'chat_stream': 'mind', 'sassy': 'mind', 'chat_history_n': 'mind', 'chat_memory': 'mind',
     'prompt_system_ru': 'prompts', 'prompt_system_en': 'prompts',
     'prompt_sassy_ru': 'prompts', 'prompt_sassy_en': 'prompts',
@@ -248,6 +250,8 @@ TYPES = {
     'music_jellyfin_password': 'password',
     'music_jellyfin_key': 'password', 'music_dirs': 'text',
     'llm_providers': 'textarea',   # hidden in the settings page: CRUD lives in #/providers
+    'chat_fallback_provider': 'select', 'chat_fallback_model': 'select',
+    'chat_fallback_after': 'range', 'chat_quick': 'switch', 'embed_timeout': 'range',
     'web_panel': 'switch', 'web_panel_open': 'switch',
     'speaker_verify': 'switch', 'speaker_join_policy': 'select',
     'speaker_threshold': 'range', 'speaker_min_ms': 'number',
@@ -273,6 +277,7 @@ RANGES = {
     'phrase_tail_ms': (200, 5000, 50), 'wake_after': (0, 10, 0.1),
     'wake_read_s': (2, 10, 0.5), 'stt_beam': (1, 16, 1),
     'conversation_timeout_s': (3, 30, 1),
+    'chat_fallback_after': (0.2, 10, 0.2), 'embed_timeout': (0.1, 5, 0.1),
     'conversation_gap_reset_min': (1, 120, 1),
     'conversation_history_n': (2, 30, 1),
     'oww_spike': (1, 6, 1),
@@ -314,6 +319,11 @@ TITLES = {
     'chat_provider': {'en': 'Mind provider', 'ru': 'Провайдер мозгов'},
     'chat_model': {'en': 'Answer model', 'ru': 'Модель ответов'},
     'chat_think': {'en': 'Think before answering', 'ru': 'Думать перед ответом'},
+    'chat_fallback_provider': {'en': 'Fallback provider', 'ru': 'Резервный провайдер'},
+    'chat_fallback_model': {'en': 'Fallback model', 'ru': 'Резервная модель'},
+    'chat_fallback_after': {'en': 'Fallback delay (s)', 'ru': 'Задержка резерва (с)'},
+    'chat_quick': {'en': 'Instant short replies', 'ru': 'Мгновенные короткие ответы'},
+    'embed_timeout': {'en': 'Memory lookup timeout (s)', 'ru': 'Таймаут поиска в памяти (с)'},
     'chat_stream': {'en': 'Speak while answering', 'ru': 'Озвучивать по мере ответа'},
     'sassy': {'en': 'Sassy 18+', 'ru': 'Дерзкая 18+'},
     'prompt_system_ru': {'en': 'System prompt (Russian)', 'ru': 'Системный промпт (русский)'},
@@ -419,6 +429,16 @@ HINTS = {
                       'ru': 'Список провайдеров правится на странице «Провайдеры». Ключи лежат в отдельном приватном файле.'},
     'embed_url': {'en': 'Where embeddings are read, independent of the selected chat provider.',
                   'ru': 'Откуда брать векторы, независимо от выбранного провайдера чата.'},
+    'chat_fallback_provider': {'en': 'One of the providers added below. Empty = no fallback.',
+                               'ru': 'Один из добавленных ниже провайдеров. Пусто = без резерва.'},
+    'chat_fallback_model': {'en': 'Model of the fallback provider; empty = its default.',
+                            'ru': 'Модель резервного провайдера; пусто = его модель по умолчанию.'},
+    'chat_fallback_after': {'en': 'If the main model stays silent this long, the fallback joins and the first answer wins.',
+                            'ru': 'Если основная модель молчит столько секунд, подключается резерв; ответ даёт кто первым.'},
+    'chat_quick': {'en': 'A few exact greetings and acknowledgements are answered locally, with no model request.',
+                   'ru': 'Несколько точных приветствий и «ок» отвечаются сразу, без запроса к модели.'},
+    'embed_timeout': {'en': 'A slow memory embedder gives way to hashed recall quickly, so chat is not held up.',
+                      'ru': 'Медленный эмбеддер памяти быстро уступает хэш-поиску, чтобы чат не ждал.'},
     'pinned': {'en': 'She does not hide at the bottom edge.',
                'ru': 'Она не прячется у нижнего края.'},
     'reactions': {'en': 'Charger, Wi-Fi, downloads, screenshots, music.',
@@ -603,7 +623,11 @@ def _provider_choices(settings=None):
 
 
 def _choice_value(key, value, settings=None):
-    if key == 'chat_provider':
+    if key in ('chat_provider', 'chat_fallback_provider') and not str(value):
+        return {'en': 'off', 'ru': 'выкл'}
+    if key == 'chat_fallback_model' and not str(value):
+        return {'en': 'default model', 'ru': 'модель по умолчанию'}
+    if key in ('chat_provider', 'chat_fallback_provider'):
         source = settings if isinstance(settings, dict) else config.DEFAULT_SETTINGS
         rec = llm.get(source, value) or {}
         return rec.get('name') or value
@@ -640,6 +664,17 @@ def _entry(key, default, settings=None):
         choices = _provider_choices(settings)
     elif key == 'chat_model':
         choices = llm.model_choices(settings)
+    elif key == 'chat_fallback_provider':
+        source = settings if isinstance(settings, dict) else config.DEFAULT_SETTINGS
+        ids = [r['id'] for r in llm.providers(source) if r['enabled']]
+        choices = [''] + ids   # the same provider may back up with another model
+    elif key == 'chat_fallback_model':
+        source = settings if isinstance(settings, dict) else config.DEFAULT_SETTINGS
+        rec = llm.get(source, source.get('chat_fallback_provider')) or {}
+        names = [str(n).strip() for n in (rec.get('models') or []) if str(n).strip()]
+        if rec.get('default_model'):
+            names.append(rec['default_model'])
+        choices = [''] + list(dict.fromkeys(names))
     elif key in CHOICES:
         choices = list(CHOICES[key])
     elif key == 'stt_mic':

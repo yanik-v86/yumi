@@ -111,6 +111,10 @@ DEFAULT_SETTINGS = {
                           '(how it appears on the covers and the labels). Answer with the name '
                           'only, in one line, nothing else.'),
     'chat_model': 'lakomoor/vikhr-llama-3.2-1b-instruct:1b',   # the answer model
+    'chat_fallback_provider': '',  # '' = off; id of a record in llm_providers
+    'chat_fallback_model': '',     # '' = that provider's default model
+    'chat_fallback_after': 1.2,    # s: wait this long for the first token, then race the fallback
+    'chat_quick': True,           # tiny greetings get a local line, no model request at all
     # the registry is data, not code: the panel creates and edits its records,
     # GTK only switches between the enabled ones (see yumi/llm.py)
     'llm_providers': [
@@ -136,6 +140,8 @@ DEFAULT_SETTINGS = {
     'embed_model': 'nomic-embed-text',   # server embeddings for the
                               # recall; without it a light hashed bag-of-words
                               # stands in, so the diary works offline all the same
+    'embed_timeout': 0.6,     # s: a slow embedder gives way to hashed recall
+                              # quickly — a chat answer must not wait for it
     'notes_voice': True,      # her notes by voice: «запиши заметку …» writes one,
                               # «найди заметку про …» searches them (yumi/notes.py)
     'wake_ears': True,        # she starts listening the moment you say the wake word
@@ -521,6 +527,8 @@ UI = {
         'we_oww': 'the trained ear (openWakeWord)', 'we_vosk': 'vosk, as before', 'wake_judge_log': 'Write wake verification to /tmp/yumi/judge.log',
         'mic_refresh': 'Find the microphone', 'mic_auto': 'auto', 'chat_provider': 'Mind provider',
         'embed_url': 'Embedding address', 'providers_hint': 'Providers are managed in the web panel',
+        'chat_fallback_provider': 'Fallback provider', 'chat_fallback_model': 'Fallback model',
+        'fallback_hint': 'The fallback joins if the main model stays silent',
         'tap_ears': 'Write everything it hears (/tmp/yumi)',
         'stt_echo': 'Echo canceller (she never hears herself)',
         'speaker_verify': 'Recognise voices in a talk',
@@ -639,6 +647,8 @@ UI = {
         'mic_refresh': 'Найти микрофон', 'mic_auto': 'авто',
         'chat_provider': 'Провайдер мозгов', 'embed_url': 'Адрес эмбеддингов',
         'providers_hint': 'Провайдеры настраиваются в веб-панели',
+        'chat_fallback_provider': 'Резервный провайдер', 'chat_fallback_model': 'Резервная модель',
+        'fallback_hint': 'Резерв подключается, если основная модель молчит',
         'tap_ears': 'Записывать всё услышанное (/tmp/yumi)',
         'stt_echo': 'Подавление эха (не слышит себя)',
         'speaker_verify': 'Различать голоса в разговоре',

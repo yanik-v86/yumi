@@ -584,6 +584,11 @@ class Brain(Extras):
                                   or [self.settings.get('chat_provider') or 'local']),
                 'chat_model': (llm.model_choices(self.settings)
                                or [self.settings.get('chat_model') or llm.LOCAL_MODEL]),
+                'chat_fallback_provider':
+                    [''] + [r['id'] for r in llm.providers(self.settings) if r['enabled']],
+                'chat_fallback_model':
+                    ([''] + llm.model_choices(self.settings, self.settings.get('chat_fallback_provider'))
+                     if self.settings.get('chat_fallback_provider') else ['']),
                 'chat_history_n': [2, 4, 6, 10, 16, 24],
                 'conversation_timeout_s': [5, 8, 10, 15, 20],
                 'conversation_gap_reset_min': [5, 15, 30, 60],
@@ -658,6 +663,11 @@ class Brain(Extras):
         if arg == 'chat_provider':
             rec = llm.get(self.settings, val) or {}
             return str(rec.get('name') or val or t('n_a'))
+        if arg == 'chat_fallback_provider':
+            rec = llm.get(self.settings, val) or {}
+            return str(rec.get('name') or val or t('off'))
+        if arg == 'chat_fallback_model':
+            return str(val).split('/')[-1].split(':')[0] or t('n_a')
         return str(val)
 
     def toggle_pin(self):
@@ -1079,6 +1089,9 @@ class Brain(Extras):
                 self.requests.append(('chat_models',))
             rows = [('set', 'chat_provider', t('chat_provider')),
                     ('set', 'chat_model', t('chat_model')),
+                    ('set', 'chat_fallback_provider', t('chat_fallback_provider')),
+                    ('set', 'chat_fallback_model', t('chat_fallback_model')),
+                    ('hint', None, t('fallback_hint')),
                     ('hint', None, t('providers_hint')),
                     ('menu', 'settings', t('back'))]
         elif kind == 'set_web':
@@ -1283,6 +1296,8 @@ class Brain(Extras):
                     pass
                 self.chat_models = []       # refetch for the new provider
                 self.requests.append(('chat_models',))
+            if arg == 'chat_fallback_provider':
+                s['chat_fallback_model'] = ''   # like the main provider
             self.open_menu(self.menu['kind'] if self.menu else 'settings', data)
         elif action == 'monitor':
             self.requests.append(('monitor_next',))

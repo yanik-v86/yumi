@@ -20,6 +20,14 @@ from yumi.webpanel import catalog as webcatalog
 from .bridge import WebBridge
 
 
+def _as_float(value, default):
+    """a setting shown as a number in the status, never a crash on bad input"""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 class PanelMixin:
     """Lifecycle of the HTTP panel plus the snapshot/settings/config calls behind it."""
 
@@ -547,8 +555,20 @@ class PanelMixin:
                          'models_count': len(rec['models']) or (len(cached) if is_active else 0),
                          'error': (str(getattr(self.brain, 'chat_models_error', '') or '')
                                    if is_active else '')})
+        target = llm.fallback_target(s)
         return {'providers': rows, 'active_provider': active,
-                'active_model': str(s.get('chat_model') or '')}
+                'active_model': str(s.get('chat_model') or ''),
+                'fallback': {'provider': str(s.get('chat_fallback_provider') or ''),
+                             'model': str(s.get('chat_fallback_model') or ''),
+                             'after': llm.fallback_after(s),
+                             'ready': bool(target),
+                             'resolved': target},
+                'quick_replies': bool(s.get('chat_quick', True)),
+                'quick_phrases': (chat.quick_phrases(s.get('speech_lang', 'en'))
+                                  if s.get('chat_quick', True) else []),
+                'health': {'main': llm.health(active),
+                           'fallback': llm.health(target['provider']) if target else None},
+                'embed_timeout': _as_float(s.get('embed_timeout'), 0.6)}
 
     def _web_llm_provider_save(self, record, key=None):
         """create or edit one record; an empty or masked key keeps the old one"""

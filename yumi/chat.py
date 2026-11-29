@@ -150,15 +150,78 @@ def _think_filter():
     return llm.think_filter()
 
 
+# A tiny taught table: the phrases that need no mind at all.  They are answered
+# here, on the spot, so both the voice and the web panel get the same instant
+# line; everything else goes to the model (and to its fallback when one is set).
+QUICK = {
+    'ru': {
+        'привет': 'Привет~', 'приветик': 'Приветик~', 'приветки': 'Приветки~',
+        'здравствуй': 'Здравствуй~', 'здравствуйте': 'Здравствуйте~', 'салют': 'Салют~',
+        'доброе утро': 'Доброе утро~', 'добрый день': 'Добрый день~',
+        'добрый вечер': 'Добрый вечер~', 'доброй ночи': 'Спокойной ночи~',
+        'спокойной ночи': 'Спокойной ночи~', 'пока': 'Пока~', 'до встречи': 'До встречи~',
+        'до свидания': 'До свидания~', 'как дела': 'Нормально~', 'как ты': 'Я тут~',
+        'как поживаешь': 'Да вроде ничего~', 'спасибо': 'Пожалуйста~',
+        'спасибо тебе': 'Пожалуйста~', 'благодарю': 'Пожалуйста~',
+        'ок': 'Ок~', 'окей': 'Ок~', 'ладно': 'Ладно~', 'ага': 'Ага~', 'угу': 'Угу~',
+        'понятно': 'Поняла~', 'ясно': 'Ясно~', 'готово': 'Готово~',
+    },
+    'en': {
+        'hi': 'Hi~', 'hello': 'Hello~', 'hey': 'Hey~', 'yo': 'Yo~',
+        'good morning': 'Morning~', 'good afternoon': 'Afternoon~',
+        'good evening': 'Evening~', 'good night': 'Good night~',
+        'bye': 'Bye~', 'goodbye': 'Bye~', 'see you': 'See you~',
+        'how are you': 'I am here~', 'thanks': 'You are welcome~',
+        'thank you': 'You are welcome~', 'ty': 'You are welcome~',
+        'ok': 'Okay~', 'okay': 'Okay~', 'got it': 'Got it~', 'sure': 'Sure~',
+        'yep': 'Yep~', 'yeah': 'Yeah~', 'cool': 'Cool~', 'nice': 'Nice~',
+    },
+}
+
+
+def quick_phrases(lang='en'):
+    """the exact phrases she answers without asking a model (for the panel)"""
+    return list(QUICK.get('ru' if str(lang) == 'ru' else 'en', {}))
+
+
+def _quick_key(text):
+    """normalize an address so «Юми, привет!» matches the same row as «привет»"""
+    line = re.sub(r'\s+', ' ', str(text or '').strip().lower())
+    line = re.sub(r'^(юми|yumi)\s*[,:!.-]*\s*', '', line)
+    return line.strip(' !?.,—-…')
+
+
+def quick_reply(settings, history):
+    """a fixed line for a taught phrase, or None to ask the model"""
+    if not (settings or {}).get('chat_quick', True):
+        return None
+    if not isinstance(history, (list, tuple)) or len(history) < 2:
+        return None
+    if not isinstance(history[0], dict) or str(history[0].get('role')) != 'system':
+        return None
+    last = history[-1]
+    if not isinstance(last, dict) or str(last.get('role')) != 'user':
+        return None
+    lang = 'ru' if str(settings.get('speech_lang', 'en')) == 'ru' else 'en'
+    return QUICK.get(lang, {}).get(_quick_key(last.get('content')))
+
+
 def ask_stream(settings, history, timeout=90):
     """a reply as a stream of text chunks; yields nothing when it did not work out"""
-    yield from llm.ask_stream(settings, history, timeout=timeout)
+    instant = quick_reply(settings, history)
+    if instant is not None:
+        yield instant
+        return
+    yield from llm.ask_stream_with_fallback(settings, history, timeout=timeout)
 
 
 def ask(settings, history, timeout=90):
     """one reply for the conversation `history` ([{role, content}, ...], user last);
     the reply text, or '' if it did not work out"""
-    return llm.ask(settings, history, timeout=timeout)
+    instant = quick_reply(settings, history)
+    if instant is not None:
+        return instant
+    return llm.ask_with_fallback(settings, history, timeout=timeout)
 
 
 def summarize(settings, title, text, lang='en', timeout=15):

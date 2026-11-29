@@ -9,6 +9,7 @@ import {
 export function render(view, ctx) {
   const L = (ru, en) => (ctx.lang === 'ru' ? ru : en);
   const list = el('div', { class: 'provider-list' });
+  const fallbackBox = el('div');
   let providers = [];
 
   async function load() {
@@ -206,7 +207,86 @@ export function render(view, ctx) {
           text: `${L('По умолчанию', 'Default')}: ${rec.default_model}` }) : null));
   }
 
+  function fallbackCard() {
+    const settings = ctx.status?.settings || {};
+    const llmInfo = ctx.status?.runtime?.llm || {};
+    const info = llmInfo.fallback || {};
+    const provider = el('select');
+    provider.append(el('option', { value: '', text: L('выкл', 'off') }));
+    for (const rec of providers.filter((p) => p.enabled !== false)) {
+      provider.append(el('option', { value: rec.id, text: rec.name || rec.id }));
+    }
+    provider.value = settings.chat_fallback_provider || '';
+
+    const model = el('select');
+    const delay = el('input', { type: 'number', min: '0.2', max: '10', step: '0.2',
+      value: String(settings.chat_fallback_after ?? 1.2) });
+    let chosenModel = settings.chat_fallback_model || '';
+
+    function fillModels() {
+      const rec = providers.find((p) => p.id === provider.value) || {};
+      const names = [...new Set([...(rec.models || []), rec.default_model].filter(Boolean))];
+      model.replaceChildren();
+      model.append(el('option', { value: '',
+        text: L('модель по умолчанию', 'default model') }));
+      for (const name of names) model.append(el('option', { value: name, text: name }));
+      model.value = names.includes(chosenModel) ? chosenModel : '';
+    }
+    fillModels();
+    provider.addEventListener('change', () => { chosenModel = ''; fillModels(); });
+
+    const note = el('p', { class: 'card-hint', text: info.ready
+      ? L(`Резерв готов: ${info.resolved?.name || info.resolved?.provider} / ${info.resolved?.model}`,
+          `Fallback ready: ${info.resolved?.name || info.resolved?.provider} / ${info.resolved?.model}`)
+      : L('Резерв выключен: основная модель отвечает одна.',
+          'Fallback is off: only the main model answers.') });
+    const down = llmInfo.health?.main === false;
+    const healthNote = el('p', { class: 'card-hint', text: down
+      ? L('Основная модель не ответила в последний раз — следующую фразу сразу получит резерв.',
+          'The main model stayed silent last time — the next phrase goes straight to the fallback.')
+      : L('Если основная замолчит, резерв подключится без лишней проверки.',
+          'If the main model goes silent, the fallback joins without an extra probe.') });
+    const phrases = llmInfo.quick_phrases || [];
+    const quickNote = el('p', { class: 'card-hint', text: phrases.length
+      ? L(`Без модели: ${phrases.slice(0, 8).join(', ')}…`,
+          `No model for: ${phrases.slice(0, 8).join(', ')}…`)
+      : L('Мгновенные ответы выключены.', 'Instant replies are off.') });
+
+    return el('section', { class: 'card' },
+      el('div', { class: 'row between' }, el('h3', {
+        text: L('Резервная модель', 'Fallback model') })),
+      el('div', { class: 'field-row' },
+        field(L('Провайдер', 'Provider'), provider),
+        field(L('Модель', 'Model'), model,
+          L('Пусто = модель по умолчанию', 'Empty = the provider default')),
+        field(L('Ждать ответа (с)', 'Wait for reply (s)'), delay,
+          L('Столько секунд тишины, потом подключается резерв.',
+            'Seconds of silence before the fallback joins.'))),
+      note,
+      healthNote,
+      quickNote,
+      button(L('Сохранить резерв', 'Save fallback'), {
+        iconName: 'check', kind: 'btn-primary', onClick: async () => {
+          try {
+            const after = Number(delay.value);
+            await api.patchSettings({
+              chat_fallback_provider: provider.value,
+              chat_fallback_model: model.value,
+              chat_fallback_after: Number.isFinite(after) && after > 0 ? after : 1.2,
+            });
+            await ctx.refreshStatus();
+            toast(L('Резерв сохранён', 'Fallback saved'), 'good');
+          } catch (err) {
+            errToast(err);
+            return false;
+          }
+          return true;
+        },
+      }));
+  }
+
   async function draw() {
+    fallbackBox.replaceChildren(fallbackCard());
     list.replaceChildren();
     if (!providers.length) {
       list.append(emptyBox(L('Провайдеров пока нет.', 'There are no providers yet.')));
@@ -221,10 +301,13 @@ export function render(view, ctx) {
       'Один реестр для Юми в GTK и панели. Здесь можно добавить OpenAI-совместимый '
       + 'провайдер, проверить его, обновить модели и выбрать активного. Ключ попадает '
       + 'в отдельный приватный файл и больше не показывается. В GTK доступно только '
-      + 'переключение провайдера и модели.',
+      + 'переключение провайдера и модели, включая резервную.',
       'One registry shared by GTK and the panel. Add an OpenAI-compatible provider, test '
       + 'it, refresh its models and pick the active one here. Its key goes into a separate '
-      + 'private file and is never shown again. GTK only switches provider and model.') }),
+      + 'private file and is never shown again. GTK only switches provider and model, '
+      + 'including the fallback.') }),
+    sectionTitle(L('Резерв', 'Fallback'), null),
+    fallbackBox,
     sectionTitle(L('Реестр', 'Registry'),
       el('span', { class: 'row' },
         button(L('Добавить', 'Add'), { iconName: 'plus', kind: 'btn-primary',
@@ -233,6 +316,9 @@ export function render(view, ctx) {
   );
 
   const offEvent = ctx.onEvent('llm', () => { load().catch(errToast); });
+  const offStatus = ctx.onStatus ? ctx.onStatus(() => {
+    fallbackBox.replaceChildren(fallbackCard());
+  }) : null;
   load().catch(errToast);
-  return () => offEvent();
+  return () => { offEvent(); if (offStatus) offStatus(); };
 }

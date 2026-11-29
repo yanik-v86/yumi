@@ -238,7 +238,11 @@ class Memory:
                         'prompt': _prefix(model, kind) + str(text)[:800]}
                 req = urllib.request.Request(url, data=json.dumps(body).encode(),
                                              headers={'Content-Type': 'application/json'})
-                with urllib.request.urlopen(req, timeout=EMB_TIMEOUT) as r:
+                try:
+                    timeout = max(0.1, min(10.0, float(settings.get('embed_timeout', EMB_TIMEOUT))))
+                except (TypeError, ValueError):
+                    timeout = EMB_TIMEOUT
+                with urllib.request.urlopen(req, timeout=timeout) as r:
                     emb = json.loads(r.read().decode()).get('embedding')
                 vec = [float(x) for x in emb or []]
                 if vec:
