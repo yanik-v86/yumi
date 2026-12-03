@@ -81,10 +81,13 @@ assert m(brain.drop_name('юми дальше')) == 'next'
 assert m('продолжи') == 'resume'
 assert m('юми продолжи') == 'resume'
 assert m('продолжи музыку') == 'resume'
+assert m('продолжим музыку') == 'resume'           # «продолжим» the ears heard at 19:33
+assert m('продолжаем музыку') == 'resume'
 assert m('продолжай') == 'resume'
 assert m('продолжить') == 'resume'
 assert m('resume') == 'resume'
 assert m('continue') == 'resume'
+assert m('unpause music') == 'resume'
 assert m('следуший') == 'next'                    # the same slip in «следующий»
 assert m('предъидущий') == 'previous'
 assert m('запусти плейлист') == 'play'

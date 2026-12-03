@@ -518,7 +518,12 @@ class WebBridge:
         if cmd == 'like':
             return {**self.music_like(), 'cmd': cmd, 'volume': music.read_volume()}
         ok = music.music_control(cmd)
-        return {'ok': bool(ok), 'cmd': cmd, 'volume': music.read_volume()}
+        # the same honest check as her voice: a muted sink input is not music
+        # a play_pause toggle may land on «paused» on purpose: only commands that
+        # promise sound are judged by whether sound really came back
+        audible = music.audible_now() if cmd in ('resume', 'play') else True
+        return {'ok': bool(ok) and audible, 'cmd': cmd, 'volume': music.read_volume(),
+                'audible': audible}
 
     def music_like(self):
         report = music.like_playing(self.app.settings)

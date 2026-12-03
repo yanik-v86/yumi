@@ -586,8 +586,9 @@ memory lookup gives up after `embed_timeout` (0.6 s) and uses the light hashed r
 instead, so the diary never holds up an answer.
 
 **Sassy 18+**
-and the other mind parameters are edited in the panel too, under **Settings** (GTK keeps
-only the provider and model switches); it turns her into a foul-mouthed street-smart brat
+and the other mind parameters are edited both in the panel under **Settings** and in GTK
+under **Settings → Her mind**; providers themselves are still created and edited only in the
+panel (`#/providers`). The mode turns her into a foul-mouthed street-smart brat
 (off by default): she swears, roasts dumb questions and still helps with the real ones.
 The mode's lines go into her diary tagged, and so do the jokes: ask for four jokes in a
 row and she snaps back with a line her mind makes up — «you're not my stand-up comic».
@@ -780,7 +781,10 @@ Playback wants `mpd` and `mpc` (with `ffplay` as a fallback).
 «Тише» and «громче» work without addressing her — just like «стоп»: the small ear hears those
 words while she waits for her name and the volume turns at once, even while she sleeps. After
 «стоп», say «Юми, продолжи» and she brings back that very track instead of dealing a fresh
-random hand. The same **Resume** button lives on the dashboard in the browser panel.
+random hand. The same **Resume** button lives on the dashboard in the browser panel. A stop
+mutes the audio stream, so resuming gives it its voice back first: she only says the song is
+back when sound really came out, and honestly reports failure otherwise. «продолжим музыку»
+and «продолжаем музыку» count as a resume too.
 
 **The wake word.** Say «Yumi» and she is all ears at once, no buttons — the name may come
 behind a filler word («well, Yumi») and a half-heard mush of syllables counts too, so she

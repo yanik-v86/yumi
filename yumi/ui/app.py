@@ -509,10 +509,7 @@ class App(PanelMixin, SensesMixin, Gtk.Application):
             elif kind == 'music_search':
                 self.music_search(r[1])
             elif kind == 'music_resume':
-                try:
-                    music.music_control('resume')
-                except Exception:
-                    pass
+                self.music_resume()
             elif kind == 'stop_all':
                 self.hush()                    # her voice dies mid-word
                 self.stop_timer_sound()

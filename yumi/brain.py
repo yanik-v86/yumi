@@ -1095,10 +1095,23 @@ class Brain(Extras):
                     ('set', 'chat_fallback_provider', t('chat_fallback_provider')),
                     ('set', 'chat_fallback_model', t('chat_fallback_model')),
                     ('hint', None, t('fallback_hint')),
+                    ('set', 'sassy', t('sassy')),
+                    ('set', 'chat_think', t('chat_think')),
+                    ('set', 'chat_stream', t('chat_stream')),
+                    ('set', 'chat_history_n', t('chat_history_n')),
+                    ('set', 'chat_memory', t('chat_memory')),
+                    ('set', 'conversation_mode', t('conversation_mode')),
+                    ('set', 'conversation_timeout_s', t('conversation_timeout_s')),
+                    ('set', 'conversation_gap_reset_min', t('conversation_gap_reset_min')),
+                    ('set', 'conversation_history_n', t('conversation_history_n')),
+                    ('set', 'nlu', t('nlu')),
+                    ('set', 'intents', t('intents')),
+                    ('set', 'intents_log_level', t('intents_log_level')),
                     ('set', 'chat_quick', t('chat_quick')),
-                    ('hint', None, t('quick_hint')),
-                    ('hint', None, t('providers_hint')),
-                    ('menu', 'settings', t('back'))]
+                    ('hint', None, t('providers_hint'))]
+            if self.chat_models:        # the list may have grown stale: a way to look again
+                rows.append(('chat_refresh', None, t('chat_refresh')))
+            rows.append(('menu', 'settings', t('back')))
         elif kind == 'set_web':
             # the repository URL and signing keys are long text: they are edited on the
             # browser panel's «my phrases» page, which the shortcut below opens
@@ -1315,6 +1328,8 @@ class Brain(Extras):
             self.open_menu('set_sound', data)
         elif action == 'sound_test':
             self.requests.append(('sound', 'timer'))
+        elif action == 'chat_refresh':
+            self.requests.append(('chat_models',))
         elif action == 'web_open':
             self.menu = None
             self.requests.append(('web_open',))
@@ -2389,6 +2404,12 @@ class Brain(Extras):
                 and str(self.settings.get('music_jellyfin') or '').strip():
             self.say('music_local')
 
+    def said_music_resumed(self, ok):
+        """the player tried to bring the stopped song back: only now she speaks,
+        and only the truth — a muted stream is not music, whatever mpd reports"""
+        self.thinking = False
+        self.say('music_resume' if ok else 'music_resume_fail')
+
     def note_saved(self, report):
         """her ears or the panel wrote a note: she names what went into the book"""
         self.thinking = False
@@ -2763,8 +2784,8 @@ class Brain(Extras):
             self.requests.append(('music_search', {'kind': 'play', 'query': ''}))
             return
 
-        if cmd == 'resume':            # «продолжи»: the very track that was stopped
-            self.say('music_resume')
+        if cmd == 'resume':            # «продолжи»: the very track that was stopped.
+            self.thinking = True       # the player answers first: she says what really happened
             self.requests.append(('music_resume',))
             return
 
@@ -3867,7 +3888,8 @@ MUSIC_PLAY = frozenset((
     'play', 'start'))
 # «продолжи» is not «включи»: it brings back the track «стоп» cut short
 MUSIC_RESUME = frozenset((
-    'продолжи', 'продолжай', 'продолжить', 'resume', 'continue'))
+    'продолжи', 'продолжай', 'продолжить', 'продолжим', 'продолжаем',
+    'resume', 'continue', 'unpause'))
 MUSIC_PAUSE = frozenset(('пауза', 'паузу', 'приостанови', 'приостановить', 'pause'))
 MUSIC_STOP_ANY = frozenset(('стоп', 'стопи', 'останови', 'остановить', 'stop'))
 MUSIC_STOP_MUSIC = frozenset(('выключи', 'выключить', 'выключать', 'выруби', 'выруб'))

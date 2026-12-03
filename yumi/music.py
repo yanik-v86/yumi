@@ -230,8 +230,10 @@ def _audio_streams():
         elif cur:
             if s.startswith('Mute:'):
                 cur['muted'] = s.split(':', 1)[1].strip().lower().startswith('yes')
-            elif s.startswith('application.process.pid'):
-                cur['pid'] = s.split('=', 1)[-1].strip()
+            elif s.startswith(('application.process.pid', 'application.process.id')):
+                # PipeWire calls it «application.process.id», PulseAudio — «pid»;
+                # without both names every stream looked like a stranger
+                cur['pid'] = s.split('=', 1)[-1].strip().strip('"')
             elif s.startswith('application.process.binary'):
                 cur['binary'] = s.split('=', 1)[-1].strip().strip('"')
     if cur.get('index') is not None:
@@ -263,6 +265,36 @@ def _is_yumi_pid(pid):
 _muted_streams = []                 # streams silenced by «стоп», for «продолжи»
 
 
+def _same_stream(a, b):
+    """one sink input across two snapshots: the index is stable in PipeWire,
+    the process id is the next best thing, and a nameless stream is recognised
+    by its binary — a fresh mute must still find what an earlier stop silenced"""
+    if (a.get('index') is not None and b.get('index') is not None
+            and a['index'] == b['index']):
+        return True
+    if a.get('pid') is not None and b.get('pid') is not None:
+        return a['pid'] == b['pid']       # the stream was recreated: pid still knows it
+    if a.get('index') is not None and b.get('index') is not None:
+        return False
+    return bool(a.get('binary')) and a.get('binary') == b.get('binary')
+
+
+def audible_now():
+    """is sound really coming out — not just «mpc says playing»?
+
+    A stop mutes the sink input; a muted song still reports «playing», so her
+    «продолжи» must not call that a success until the stream has its voice back.
+    """
+    if not (_player_status().lower().startswith('playing') or is_mpd_playing()):
+        return False
+    streams = _audio_streams()
+    if not streams:                # no pactl here: the player's word is all we have
+        return True
+    mine = [st for st in streams
+            if str(st.get('binary') or '') in ('mpd', 'Music Player Daemon', 'ffplay')]
+    return not mine or any(not st.get('muted') for st in mine)
+
+
 def _mute_streams():
     """quiet every sounding stream playerctl cannot reach, but never her voice"""
     _muted_streams.clear()          # a new «стоп» starts a new set to bring back
@@ -291,8 +323,7 @@ def _unmute_streams():
     now = _audio_streams()
     for saved in _muted_streams:
         for st in now:
-            if (st.get('pid') == saved.get('pid') and st.get('binary') == saved.get('binary')
-                    and st.get('muted')):
+            if st.get('muted') and _same_stream(saved, st):
                 _pactl('set-sink-input-mute', str(st['index']), '0')
     _muted_streams.clear()
     return True
@@ -871,16 +902,24 @@ def resume_music():
     started ourselves and killed is played again from what we remembered.
     A stream muted by the stop (mpv, a browser tab) gets its voice back too.
     """
+    def finished(ok):
+        # rebuilding a queue starts with another stop, which mutes the stream
+        # again; the last word must be that the new song is audible, not muted
+        if ok:
+            _unmute_streams()
+            _unmute_own_streams()
+        return bool(ok)
+
     _unmute_streams()
     # a paused player keeps its track and its place: just carry on
     if _player_status().lower().startswith('paused'):
         r = _playerctl('play')
         if r is not None and r.returncode == 0:
-            return True
+            return finished(True)
     if '[paused]' in (get_mpd_status() or '').lower():
         r = _mpc('play')
         if r is not None and r.returncode == 0:
-            return True
+            return finished(True)
 
     mode, value = _resume.get('mode'), _resume.get('value')
     if mode == 'mpd_file' and value:
@@ -889,24 +928,24 @@ def resume_music():
         try:
             r = _mpc('play')
             if r is not None and r.returncode == 0 and is_mpd_playing():
-                return True
+                return finished(True)
         finally:
             _MPDA['env'] = saved
         # the queue was dealt out again since: put that one song back
-        return play_tracks([{'path': value['file']}])
+        return finished(play_tracks([{'path': value['file']}]))
     if mode == 'tracks' and value:
-        return play_tracks(value)
+        return finished(play_tracks(value))
     if mode == 'file' and value:
-        return play_tracks([{'path': value}])
+        return finished(play_tracks([{'path': value}]))
     if mode == 'dir' and value:
-        return play_music(directory=value)
+        return finished(play_music(directory=value))
     if mode == 'player':
         r = _playerctl('play')
         if r is not None and r.returncode == 0:
-            return True
+            return finished(True)
     # no memory: mpd keeps its queue through a stop, so a plain play still
     # resumes the track that was on; failing that, her library starts
-    return music_control('play')
+    return finished(music_control('play'))
 
 
 def music_control(cmd):
@@ -931,12 +970,16 @@ def music_control(cmd):
     if cmd == 'play':                  # «включи музыку»: hers, from the top
         _unmute_streams()              # a stream muted by «стоп» speaks again
         if is_mpd_playing():
-            return True
-        if _mpd_ready():               # her library was paused: resume it
+            ok = True
+        elif _mpd_ready():             # her library was paused: resume it
             r = _mpc('play')
-            return r is not None and r.returncode == 0 and is_mpd_playing()
-        return play_music()            # nothing of hers going: start the library
+            ok = r is not None and r.returncode == 0 and is_mpd_playing()
+        else:
+            ok = play_music()          # nothing of hers going: start the library
                                        # (play_music silences the other players first)
+        if ok:
+            _unmute_own_streams()      # the fresh mpd stream must not stay muted
+        return ok
 
     if cmd == 'pause':                 # «пауза»: quiet, without losing the track
         if _player_status().lower().startswith('playing'):
@@ -952,13 +995,16 @@ def music_control(cmd):
         state = _player_status().lower()
         if state.startswith(('playing', 'paused')):   # a player with media: just toggle it
             r = _playerctl('play-pause')
-            return r is not None and r.returncode == 0
-        if _mpd_ready():                              # her own player is on: pause or resume
+            ok = r is not None and r.returncode == 0
+        elif _mpd_ready():                            # her own player is on: pause or resume
             _mpc('toggle')
             st = (get_mpd_status() or '').lower()
-            if '[playing]' in st or '[paused]' in st:
-                return True
-        return play_music()                           # nothing going on: start her library
+            ok = '[playing]' in st or '[paused]' in st
+        else:
+            ok = play_music()                         # nothing going on: start her library
+        if ok:
+            _unmute_own_streams()
+        return ok
 
     if cmd == 'next':
         return next_track()

@@ -69,7 +69,8 @@ assert "elif kind == 'music_resume':" in app_src
 # the memory survives the stop and chooses the road home
 saved = {k: getattr(music, k) for k in
          ('_player_status', 'get_mpd_status', 'play_tracks', 'play_music',
-          '_playerctl', 'stop_music', '_mpc', 'is_mpd_playing')}
+          '_playerctl', 'stop_music', '_mpc', 'is_mpd_playing',
+          '_unmute_streams', '_unmute_own_streams')}
 memory = dict(music._resume)
 calls = []
 try:
@@ -79,6 +80,9 @@ try:
     music.play_music = lambda **kw: calls.append(('dir', kw)) or True
     music._playerctl = lambda *a: None
     music.stop_music = lambda **kw: True
+    unmuted = []
+    music._unmute_streams = lambda: unmuted.append('saved') or True
+    music._unmute_own_streams = lambda: unmuted.append('own')
     played_mpd = []
     music._mpc = lambda *a, **kw: played_mpd.append(a) or type(
         'R', (), {'returncode': 0, 'stdout': ''})()
@@ -87,6 +91,8 @@ try:
     music._resume.update(mode='mpd_file', value={'file': '/music/song.mp3', 'env': None})
     assert music.resume_music() is True
     assert played_mpd[-1] == ('play',)        # her queue survived the stop: that very song
+    assert 'saved' in unmuted and 'own' in unmuted, \
+        'the song came back with its sink input still muted'
 
     music._resume.update(mode='tracks', value=[{'url': 'http://song'}])
     assert music.resume_available()
@@ -121,6 +127,7 @@ finally:
 # and the web panel has the same resume: status flag, button and control
 bridge_src = (_root / 'yumi' / 'ui' / 'bridge.py').read_text(encoding='utf-8')
 assert "'resumable': bool(music.resume_available())" in bridge_src
+assert "music.audible_now() if cmd in ('resume', 'play')" in bridge_src
 panel_src = (_root / 'yumi' / 'ui' / 'webpanel.py').read_text(encoding='utf-8')
 assert "'resumable': self._web_resumable" in panel_src
 js = (_root / 'yumi' / 'webui' / 'static' / 'js' / 'pages' / 'dashboard.js').read_text(encoding='utf-8')
@@ -129,5 +136,6 @@ assert 'resumeBtn.disabled = !runtime.music?.resumable;' in js
 js_music = (_root / 'yumi' / 'webui' / 'static' / 'js' / 'pages' / 'music.js').read_text(encoding='utf-8')
 assert "'resume', 'play'" in js_music
 assert 'resumeButton.disabled = !music.resumable;' in js_music
+assert "data.ok === false" in js_music   # the panel reports a silent player too
 
 print('test_quick_commands: ok')

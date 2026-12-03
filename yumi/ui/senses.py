@@ -1024,6 +1024,21 @@ class SensesMixin:
             GLib.idle_add(lambda: self.ev(lambda b: b.said_music_found(report)) and False)
         threading.Thread(target=work, daemon=True).start()
 
+    def music_resume(self):
+        """«продолжи»: ask the player away from her main thread, then say what
+        really happened.  A stop mutes the sink input, so «mpc says playing» is
+        not the same as music — she must not call a muted song a success.
+        """
+        def work():
+            try:
+                music.apply_settings(self.settings)
+                ok = bool(music.music_control('resume')) and music.audible_now()
+            except Exception:
+                ok = False
+            GLib.idle_add(lambda: self.ev(lambda b: b.said_music_resumed(ok)) and False)
+
+        threading.Thread(target=work, daemon=True).start()
+
     def hourly_ask(self, payload):
         """her mind is asked for a funny line about this hour; the reply goes back to the brain"""
         def work():

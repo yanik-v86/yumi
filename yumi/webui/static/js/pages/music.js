@@ -47,7 +47,11 @@ export function render(view, ctx) {
       class: 'btn', type: 'button', title: label,
       onclick: async () => {
         try {
-          await api.post('/api/music/control', { cmd });
+          const data = await api.post('/api/music/control', { cmd });
+          if ((cmd === 'resume' || cmd === 'play') && data && data.ok === false) {
+            toast(lang() === 'ru' ? 'Музыка не завелась — проверь плеер'
+                                  : 'No music came back — check the player', 'warn');
+          }
           await refresh();
         } catch (err) { errToast(err); }
       },
