@@ -134,6 +134,9 @@ def test_newcomer_joins_and_two_voices_take_turns(monkeypatch, tmp_path):
     assert br.chat_history[0]['speaker_label'] == 'Борис'
     signed = asked(br)[0][1][-1]['content']
     assert signed.startswith('Борис: '), signed
+    meta = asked(br)[0][2]
+    assert meta['text'] == 'привет' and meta['source'] == 'voice'
+    assert meta['speaker'] == other and meta['speaker_label'] == 'Борис'
 
     br.heard_text('как дела?', wake=True, followup=True, speaker=known(pid))
     br.heard_text('что нового?', wake=True, followup=True, speaker=known(other))

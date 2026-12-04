@@ -285,7 +285,13 @@ class App(PanelMixin, SensesMixin, Gtk.Application):
             # and answers with her voice, as if it had been heard in the room
             phrase = ' '.join(str(param.get_string() if param is not None else '').split())
             if phrase:
-                self.ev(lambda b: b.wake_up(phrase))
+                def _ask(b):
+                    b._hear_source = 'ask'      # the panel and --ask are typed, not heard
+                    try:
+                        b.wake_up(phrase)
+                    finally:
+                        b._hear_source = 'voice'
+                self.ev(_ask)
             return
         if name == 'toggle':
             self.ev(lambda b: b.toggle())
@@ -481,7 +487,7 @@ class App(PanelMixin, SensesMixin, Gtk.Application):
             elif kind == 'tap_set':
                 self.tap_set(r[1])
             elif kind == 'chat_ask':
-                self.chat_ask(r[1])
+                self.chat_ask(r[1], r[2] if len(r) > 2 else None)
             elif kind == 'weather_ask':
                 self.weather_ask(r[1])
             elif kind == 'hourly_ask':
@@ -532,6 +538,8 @@ class App(PanelMixin, SensesMixin, Gtk.Application):
                 self.web_sync_soon()                  # on / off / another port, live
             elif kind == 'web_open':
                 self.web_open()
+            elif kind == 'web_chat':
+                self.web_open(anchor='#/chat')
             elif kind == 'web_intents':
                 self.web_open(anchor='#/user-intents')
             elif kind == 'web_copy':

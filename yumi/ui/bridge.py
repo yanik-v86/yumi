@@ -389,8 +389,69 @@ class WebBridge:
             b = self.app.brain
             if b.thinking:
                 return {'queued': False, 'reason': 'she is thinking already'}
-            b.wake_up(text)
+            b._hear_source = 'ask'          # a typed phrase, not the microphone
+            try:
+                b.wake_up(text)
+            finally:
+                b._hear_source = 'voice'
             return {'queued': True}
+        return self._on(run)
+
+    def chat_command(self, text):
+        """A typed phrase the local skills or the user's rules claim runs through
+        the very same door as a spoken one; kind '' means it belongs to the mind.
+
+        The Talk field asks this first.  The user's line is journaled for the
+        shared transcript, and a reply said at once is journaled too, so both
+        survive a reload; a slower skill fills her live bubble as usual.
+        """
+        def run():
+            b = self.app.brain
+            kind = ''
+            check = getattr(b, 'command_kind', None)
+            if callable(check):
+                try:
+                    kind = str(check(text) or '')
+                except Exception:
+                    kind = ''
+            if not kind:
+                return {'kind': '', 'queued': False}
+            op = self.app._chat_note_user(text, 'panel')
+            ops = [op] if op else []
+            if b.thinking:
+                with self.app.web_chat_lock:
+                    rev = self.app.web_chat_rev
+                return {'kind': kind, 'queued': False,
+                        'reason': 'she is thinking already', 'ops': ops, 'rev': rev}
+            before = int(getattr(b, 'bubble_n', 0) or 0)
+            b._hear_source = 'ask'          # a typed phrase, like /api/ask
+            try:
+                # wake_up() hands the phrase on only when no listen window is
+                # open; a pending confirmation or a note question is answered
+                # through heard_text, exactly where those states live.
+                if getattr(b, 'listening', False):
+                    b.heard_text(text, wake=True)
+                else:
+                    b.wake_up(text)
+            finally:
+                b._hear_source = 'voice'
+            reply = ''
+            try:
+                bubble = b.bubble or {}
+                # heard_text echoes the typed line first; a second bubble is her
+                # answer said at once.  A slow skill fills the live card later.
+                if int(bubble.get('id') or 0) > before + 1:
+                    reply = str(bubble.get('text') or '').strip()
+            except Exception:
+                reply = ''
+            if reply:
+                aop = self.app._chat_note_assistant(reply, 'panel')
+                if aop:
+                    ops.append(aop)
+            with self.app.web_chat_lock:
+                rev = self.app.web_chat_rev
+            return {'kind': kind, 'queued': True, 'reply': reply,
+                    'ops': ops, 'rev': rev}
         return self._on(run)
 
     def chat(self, text):

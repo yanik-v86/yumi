@@ -126,6 +126,9 @@ DEFAULT_SETTINGS = {
     'embed_url': 'http://127.0.0.1:11434',   # embeddings live apart from the chat provider
     'chat_history_n': 10,     # how many of her last messages go along with every
                               # new question, so the answer knows the whole turn
+    'chat_one_thread': True,  # the voice and the browser chat share one transcript:
+                              # spoken lines show in the Talk page and both sides
+                              # carry the same recent context
     'conversation_mode': False,   # after a chat answer she keeps listening for the
                               # next phrase without repeating the wake word;
                               # silence closes the dialogue (off by default)
@@ -509,6 +512,7 @@ UI = {
         'chat_stream': 'Speak while answering',
         'sassy': 'Sassy 18+',
         'chat_history_n': 'Messages in mind', 'chat_memory': 'Recall older talks',
+        'chat_one_thread': 'One thread: voice and chat',
         'conversation_mode': 'Keep talking without the name',
         'conversation_timeout_s': 'Seconds before she stops listening',
         'conversation_gap_reset_min': 'Minutes before a talk starts fresh',
@@ -571,7 +575,8 @@ UI = {
         'm_auto': 'auto (Jellyfin at home)', 'm_jellyfin': 'Jellyfin',
         'm_local': 'my folders', 'music_skill': 'Music control by voice',
         'cat_web': 'Browser panel', 'web_panel': 'Browser panel',
-        'web_open': 'Open in the browser', 'web_copy': 'Copy the link',
+        'web_open': 'Open in the browser', 'web_chat': 'Open the Talk page',
+        'web_copy': 'Copy the link',
         'web_intents': 'My phrases in the browser',
         'user_intents_require_signature': 'Demand a signature for official bundles',
         'web_rotate': 'New link', 'web_on': 'The panel is at {url}',
@@ -628,6 +633,7 @@ UI = {
         'chat_stream': 'Озвучивать по мере ответа',
         'sassy': 'Дерзкая 18+',
         'chat_history_n': 'Сообщений в памяти', 'chat_memory': 'Помнить разговоры',
+        'chat_one_thread': 'Одна нить: голос и чат',
         'conversation_mode': 'Продолжать без повтора имени',
         'conversation_timeout_s': 'Секунд тишины до конца диалога',
         'conversation_gap_reset_min': 'Минут до нового разговора',
@@ -692,7 +698,8 @@ UI = {
         'm_auto': 'авто (Джеллифин дома)', 'm_jellyfin': 'Jellyfin',
         'm_local': 'мои папки', 'music_skill': 'Управление музыкой голосом',
         'cat_web': 'Веб-панель', 'web_panel': 'Панель в браузере',
-        'web_open': 'Открыть в браузере', 'web_copy': 'Скопировать ссылку',
+        'web_open': 'Открыть в браузере', 'web_chat': 'Открыть «Разговор»',
+        'web_copy': 'Скопировать ссылку',
         'web_intents': 'Мои фразы в браузере',
         'user_intents_require_signature': 'Требовать подпись у официальных наборов',
         'web_rotate': 'Новая ссылка', 'web_on': 'Панель тут: {url}',

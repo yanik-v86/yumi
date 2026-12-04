@@ -53,6 +53,7 @@ class Bridge:
         self.chat_journal = []
         self.chat_rev = 0
         self.ask_calls = []
+        self.command_calls = []
         self.said_facts = []
         self.intents_log_reads = []
         self.intents_log_clears = 0
@@ -443,14 +444,29 @@ class Bridge:
         self.chat_rev += 2
         ops = [
             {'rev': self.chat_rev - 1, 'op': 'insert',
-             'message': {'id': 'm1', 'role': 'user', 'text': text, 'ts': 1.0}},
+             'message': {'id': 'm1', 'role': 'user', 'text': text, 'ts': 1.0,
+                         'source': 'panel'}},
             {'rev': self.chat_rev, 'op': 'insert',
-             'message': {'id': 'm2', 'role': 'assistant', 'text': 'ok', 'ts': 2.0}},
+             'message': {'id': 'm2', 'role': 'assistant', 'text': 'ok', 'ts': 2.0,
+                         'source': 'panel'}},
         ]
         self.chat_journal.extend(ops)
         self.chat_items.extend(op['message'] for op in ops)
         return {'reply': 'ok', 'history': len(self.chat_items),
                 'rev': self.chat_rev, 'ops': ops}
+
+    def chat_command(self, text):
+        self.command_calls.append(text)
+        if text != 'включи свет':
+            return {'kind': '', 'queued': False}
+        self.chat_rev += 1
+        op = {'rev': self.chat_rev, 'op': 'insert',
+              'message': {'id': 'mm1', 'role': 'user', 'text': text, 'ts': 1.0,
+                          'source': 'panel'}}
+        self.chat_journal.append(op)
+        self.chat_items.append(op['message'])
+        return {'kind': 'button', 'queued': True, 'reply': '',
+                'rev': self.chat_rev, 'ops': [op]}
 
     def chat_message_update(self, message_id, text):
         self.chat_rev += 1
@@ -987,6 +1003,17 @@ try:
     assert code == 200 and data['ops'][0]['op'] == 'clear'
     code, data, _ = call('GET', '/api/chat/history')
     assert code == 200 and data['messages'] == [] and data['rev'] == 5
+
+    # the Talk field asks the local skills first; only the mind otherwise
+    code, data, _ = call('POST', '/api/chat/command', {'text': 'включи свет'})
+    assert code == 403, 'a command without CSRF must fail'
+    code, data, _ = call('POST', '/api/chat/command', {'text': 'включи свет'}, csrf=csrf)
+    assert code == 200 and data['kind'] == 'button' and data['queued'] is True, (code, data)
+    assert bridge.command_calls[-1] == 'включи свет'
+    code, data, _ = call('POST', '/api/chat/command', {'text': 'привет'}, csrf=csrf)
+    assert code == 200 and data['kind'] == '' and bridge.command_calls[-1] == 'привет'
+    code, data, _ = call('POST', '/api/chat/command', {'text': '   '}, csrf=csrf)
+    assert code == 400
 
     code, data, _ = call('PATCH', '/api/settings', {'patch': {'chatter': False}})
     assert code == 403, 'a mutation without CSRF must fail'

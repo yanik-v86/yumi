@@ -904,34 +904,72 @@ class SensesMixin:
         """a streamed reply finished; memory was already saved by the worker"""
         return False
 
-    def chat_ask(self, history):
-        """the question is away to Ollama; the answer comes back into her bubble"""
+    def chat_ask(self, history, meta=None):
+        """The question is away to the mind; the answer comes back into her bubble.
+
+        `history` is the voice thread the brain keeps (a compatibility view);
+        `meta` carries the plain words, the source and the speaker.  With
+        `chat_one_thread` on, the prompt comes from the one transcript the
+        panel and the voice share, and this turn is written there too.
+        """
         def work():
             s = self.settings
             lang = s.get('speech_lang', 'en')
             # the copy the worker walks: `history` is the caller's list, and an
             # assignment to it here would make every read of it a crash
             # (UnboundLocalError — every question died before the answer)
-            hist = list(history)
-            user_text = str(hist[-1].get('content') or '')   # the question just asked
+            hist = list(history) if isinstance(history, (list, tuple)) else []
+            meta_now = dict(meta or {})
+            user_text = str(meta_now.get('text') or '').strip()
+            if not user_text and hist:
+                user_text = str(hist[-1].get('content') or '').strip()
+            source = str(meta_now.get('source') or 'voice') or 'voice'
             sassy = bool(s.get('sassy'))
             tag = memory.TAG_SASSY if sassy else None
             use_stream = bool(s.get('chat_stream', True))
+            # the old callers (and a phrase that somehow arrived without meta)
+            # keep the voice-only history; the shared thread needs the words
+            one = bool(s.get('chat_one_thread', True) and meta_now.get('text'))
             if use_stream:
                 GLib.idle_add(lambda: self.ev(lambda b: b.reply_stream_begin()) and False)
 
-            # the diary: older lines about the same thing join the question, the
-            # talks about other things stay out of the way (yumi/memory.py)
-            if s.get('chat_memory', True):
-                try:
-                    note = chat.recalled_note(
-                        memory.recall(user_text, s, skip_recent=len(hist)), lang, s)
-                except Exception:
-                    note = ''
+            if one:
+                turns = self._chat_thread(sassy=sassy)
+                note = ''
+                if s.get('chat_memory', True) and user_text:
+                    try:
+                        note = chat.recalled_note(
+                            memory.recall(user_text, s, skip_recent=len(turns)), lang, s)
+                    except Exception:
+                        note = ''
+                full = [{'role': 'system',
+                         'content': chat.system_prompt(lang, sassy, s)}] + turns
                 if note:
-                    hist.append({'role': 'system', 'content': note})
-            prompt = chat.system_prompt(lang, sassy, s)
-            full = [{'role': 'system', 'content': prompt}] + hist
+                    full.append({'role': 'system', 'content': note})
+                if user_text:
+                    full.append({'role': 'user', 'content': user_text})
+                extra = {'tag': tag} if tag else {}
+                if meta_now.get('speaker'):
+                    extra['speaker'] = str(meta_now['speaker'])
+                if meta_now.get('speaker_label'):
+                    extra['speaker_label'] = str(meta_now['speaker_label'])
+                user_op = self._chat_note_user(user_text, source, **extra) if user_text else None
+                user_id = str(((user_op or {}).get('message') or {}).get('id') or '')
+            else:
+                note = ''
+                # the diary: older lines about the same thing join the question,
+                # the talks about other things stay out of the way (yumi/memory.py)
+                if s.get('chat_memory', True):
+                    try:
+                        note = chat.recalled_note(
+                            memory.recall(user_text, s, skip_recent=len(hist)), lang, s)
+                    except Exception:
+                        note = ''
+                full = [{'role': 'system',
+                         'content': chat.system_prompt(lang, sassy, s)}] + hist
+                if note:
+                    full.append({'role': 'system', 'content': note})
+                user_id = ''
 
             # A taught instant line is one short sentence.  Sending it through the
             # token stream used to leave it silent: there are no punctuation marks
@@ -940,29 +978,23 @@ class SensesMixin:
             # path instead — one text, one voice, no model request behind it.
             instant = chat.quick_reply(s, full)
             if instant is not None:
+                if one:
+                    self._chat_note_assistant(instant, source, tag=tag, reply_to=user_id)
                 GLib.idle_add(lambda: self.ev(lambda b: b.replied(instant)) and False)
                 if s.get('chat_memory', True) and bool(s.get('sassy')) == sassy:
-                    def _remember_instant():
-                        try:
-                            memory.remember('user', user_text, s, tag=tag)
-                            memory.remember('assistant', instant, s, tag=tag)
-                        except Exception:
-                            pass
-                    threading.Thread(target=_remember_instant, daemon=True).start()
+                    self._chat_remember(user_text, instant, sassy)
                 return
 
             if not use_stream:
                 reply = chat.ask(s, full)
+                if one:
+                    if reply:
+                        self._chat_note_assistant(reply, source, tag=tag, reply_to=user_id)
+                    else:
+                        self._chat_mark_failed(user_id)
                 GLib.idle_add(lambda: self.ev(lambda b: b.replied(reply)) and False)
                 if s.get('chat_memory', True) and bool(s.get('sassy')) == sassy:
-                    def _remember():
-                        try:
-                            memory.remember('user', user_text, s, tag=tag)
-                            if reply:
-                                memory.remember('assistant', reply, s, tag=tag)
-                        except Exception:
-                            pass
-                    threading.Thread(target=_remember, daemon=True).start()
+                    self._chat_remember(user_text, reply, sassy)
                 return
             reply_parts = []
             try:
@@ -975,19 +1007,18 @@ class SensesMixin:
                 pass
 
             reply = ' '.join(''.join(reply_parts).split())
+            if one:
+                if reply:
+                    self._chat_note_assistant(reply, source, tag=tag, reply_to=user_id)
+                else:
+                    self._chat_mark_failed(user_id)
             if reply:
                 GLib.idle_add(lambda: self.ev(lambda b: b.reply_stream_end()) and False)
             else:
                 GLib.idle_add(lambda: self.ev(lambda b: b.reply_stream_fail()) and False)
 
             if s.get('chat_memory', True) and bool(s.get('sassy')) == sassy and reply:
-                def _remember():
-                    try:
-                        memory.remember('user', user_text, s, tag=tag)
-                        memory.remember('assistant', reply, s, tag=tag)
-                    except Exception:
-                        pass
-                threading.Thread(target=_remember, daemon=True).start()
+                self._chat_remember(user_text, reply, sassy)
         threading.Thread(target=work, daemon=True).start()
 
     def weather_ask(self, ask):

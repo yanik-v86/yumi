@@ -312,6 +312,22 @@ b.requests.clear()
 assert b.voice_intent('включи лампу') is True and ('run', 'button') in b.requests
 assert b.last_intent != 'lamp'
 
+# ---- the Talk field asks without running: a typed command vs a question
+b = brain([action(command='foot', phrases=['открой терминал'])])
+b.requests.clear()
+assert b.command_kind('открой терминал') == 'button'
+assert b.command_kind('включи музыку') == 'music'
+assert b.command_kind('который час') == 'time'
+assert b.command_kind('стоп') == 'stop'
+assert b.command_kind('расскажи что-нибудь') == ''
+assert not b.requests, 'the check must not run anything'
+
+b = intents_brain([dict(RULE, phrases=['сделай свет'], keywords=[],
+                        requires_confirmation=False)], user_intents=True)
+b.requests.clear()
+assert b.command_kind('сделай свет') == 'intent'
+assert not b.requests and b.intent_confirm is None, 'the check must not run anything'
+
 # ---- the action journal: one run_id ties the heard phrase to the decision,
 # the command start and its answer; the command itself is never serialized
 with tempfile.TemporaryDirectory() as tmp:

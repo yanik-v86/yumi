@@ -404,6 +404,7 @@ def _make_handler(panel):
                 ('GET', '/api/timer'): self._timer_get,
                 ('POST', '/api/timer'): self._timer_post,
                 ('POST', '/api/ask'): self._ask,
+                ('POST', '/api/chat/command'): self._chat_command,
                 ('GET', '/api/chat/history'): self._chat_history,
                 ('GET', '/api/chat/ops'): self._chat_ops,
                 ('POST', '/api/chat'): self._chat,
@@ -919,6 +920,19 @@ def _make_handler(panel):
             panel.audit(self._ip(), 'chat', text[:160])
             # the app already published the insert ops over SSE; the response
             # carries them too, for a tab whose event stream was interrupted
+            return self._json(200, {'ok': True, **result})
+
+        def _chat_command(self, _q):
+            """a typed phrase that a local skill or the user's rules claim: run it
+            like a spoken one; kind '' hands the phrase back to the mind"""
+            body = self._body()
+            text = str(body.get('text') or '').strip()
+            if not text:
+                raise ValueError('a phrase is needed')
+            result = panel.bridge.chat_command(text)
+            if result.get('kind'):
+                panel.audit(self._ip(), 'chat-command',
+                            f"{result.get('kind')}: {text[:140]}")
             return self._json(200, {'ok': True, **result})
 
         def _chat_models_get(self, _q):

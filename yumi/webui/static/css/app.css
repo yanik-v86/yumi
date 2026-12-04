@@ -306,6 +306,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .msg.assistant { align-self: flex-start; border-left: 3px solid var(--accent); }
 .msg.system { align-self: center; color: var(--muted); font-size: 10px; border-style: dashed; background: transparent; }
 .msg .meta { display: block; color: var(--dim); font-size: 9px; margin-top: 6px; letter-spacing: .08em; }
+.msg .msg-src { display: inline-block; margin-left: 8px; color: var(--dim); font-size: 9px; letter-spacing: .08em; text-transform: uppercase; border: 1px solid var(--line-soft); border-radius: 6px; padding: 1px 5px; vertical-align: middle; }
+.msg .msg-src.voice { color: var(--accent); border-color: var(--accent); }
 .msg.typing::after { content: "▊"; animation: blink .8s steps(1) infinite; color: var(--accent); }
 .chat-form { display: flex; gap: 8px; padding: 12px; border-top: 2px solid var(--line-soft); align-items: flex-end; }
 .chat-form textarea { min-height: 48px; max-height: 150px; flex: 1; }

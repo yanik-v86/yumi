@@ -828,6 +828,33 @@ only shows the live dialogue status (open, number of exchanges, seconds left);
 the «waiting for follow-up» microphone state shows on **Overview** and
 **Ears & voice**. It is the same mode and the same settings as in GTK.
 
+### One thread: voice and the Talk page
+
+By default **the voice and the Talk page are one conversation**. Say something
+aloud and the question plus the answer appear in `/#/chat` with a small «voice»
+badge; type in the chat and Yumi carries it into her next spoken answer. A
+question to her mind through the **Text command** card lands in the journal too
+(badge «command»). The message field understands commands as well: type «lights
+on», «what time is it» or one of your own rules and it runs exactly as if it
+were spoken — «Her line» shows the answer, and a reply said at once is written
+to the journal too. The recent context is shared: **Messages in the mind** and **Messages in an
+active talk** apply to both doors, and a pause longer than **Minutes before a
+talk starts fresh** begins a new talk — old lines stay visible but leave the
+prompt. The memory diary still gets every turn exactly once.
+
+The switch is **Settings → Her mind → One thread: voice and chat**
+(`chat_one_thread`, on by default). It exists in GTK and in the panel, and the
+state shows in the «Hands-free talk» card on the Talk page. Turn it off and the
+voice and the panel go back to two separate threads.
+
+The shared `web-chat.json` keeps the last 100 lines for both doors. The journal
+holds the conversational turns (and `/api/ask`); a command typed into the Talk
+field keeps your line, and a short reply said at once is journaled too, while a
+slow skill fills her live bubble. Local voice skills and one-off answers —
+music, clock, weather, notes, your own intents, jokes — still answer in the
+bubble, not in the journal. The GTK menu **Web panel → Open the Talk page** goes
+straight to `/#/chat`.
+
 ### Who is talking
 
 Turn on **Settings → Ears → Recognise voices in a talk** (`speaker_verify`) and install

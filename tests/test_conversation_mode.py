@@ -5,7 +5,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from yumi.conversation import Conversation, HISTORY_CAP, context_window  # noqa: E402
+from yumi.conversation import (  # noqa: E402
+    Conversation, HISTORY_CAP, context_window, transcript,
+)
 
 # ---- open, extend, timeout -------------------------------------------------
 conv = Conversation(timeout=10)
@@ -103,6 +105,30 @@ assert conv.snapshot(100.0)['participants'] == []
 conv.add_participant('spk_01')
 assert conv.close('timeout') and conv.snapshot(100.0)['participants'] == []
 assert conv.join_events == 0 and conv.last_route == ''
+
+# ---- the one transcript: voice and panel lines feed the same mind ----------
+messages = [
+    {'role': 'user', 'text': 'привет', 'speaker_label': 'Аня'},
+    {'role': 'assistant', 'text': 'привет!'},
+    {'role': 'system', 'text': 'ошибка: не дозвонилась'},
+    {'role': 'user', 'text': 'потерянный вопрос', 'failed': True},
+    {'role': 'user', 'text': 'секрет', 'tag': 'sassy'},
+    {'role': 'user', 'text': '  как   дела  '},
+]
+turns = transcript(messages, 10, sassy=False)
+assert turns == [
+    {'role': 'user', 'content': 'Аня: привет'},
+    {'role': 'assistant', 'content': 'привет!'},
+    {'role': 'user', 'content': 'как дела'},
+], turns
+assert transcript(messages, 2, sassy=False)[-1]['content'] == 'как дела'
+assert len(transcript(messages, 10, sassy=True)) == 4   # the brat's line returns
+assert transcript(messages, 0, sassy=False) == []
+assert transcript([], 5, sassy=False) == []
+# an already signed line is not signed twice
+assert transcript([{'role': 'user', 'text': 'Аня: привет',
+                    'speaker_label': 'Аня'}], 5) == [
+    {'role': 'user', 'content': 'Аня: привет'}]
 conv.begin(200.0, 'voice')
 assert conv.participants == set()                    # a fresh window starts with no voices
 

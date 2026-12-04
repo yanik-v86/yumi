@@ -182,6 +182,41 @@ class Conversation:
 HISTORY_CAP = 30
 
 
+def transcript(messages, limit=10, sassy=False):
+    """Recent user/assistant lines from the one transcript, newest last.
+
+    The voice and the browser panel may write into the same journal; this is
+    the only place that turns it into the mind's history.  System lines,
+    failed questions and (while sassy mode is off) the brat's tagged turns stay
+    out of the prompt.  A user line spoken by a known voice keeps its label,
+    exactly as the voice-only history always signed it.
+    """
+    try:
+        limit = max(0, int(limit or 0))
+    except (TypeError, ValueError):
+        limit = 0
+    out = []
+    for message in messages or ():
+        if not isinstance(message, dict):
+            continue
+        role = str(message.get('role') or '')
+        if role not in ('user', 'assistant'):
+            continue
+        if message.get('failed'):
+            continue
+        if not sassy and str(message.get('tag') or '') == 'sassy':
+            continue
+        text = ' '.join(str(message.get('text') or '').split())
+        if not text:
+            continue
+        if role == 'user':
+            label = str(message.get('speaker_label') or '').strip()
+            if label and not text.startswith(f'{label}: '):
+                text = f'{label}: {text}'
+        out.append({'role': role, 'content': text})
+    return out[-limit:] if limit else []
+
+
 def context_window(now, last_at, active, base_n, active_n, gap_reset_s=900.0):
     """How many voice-chat messages to carry into the next question.
 

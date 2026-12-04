@@ -136,6 +136,7 @@ export const api = {
   intentsLogClear: () => api.post('/api/user-intents/log/clear'),
 
   chatHistory: () => api.get('/api/chat/history'),
+  chatCommand: (text) => api.post('/api/chat/command', { text: String(text || '') }),
   chatModels: () => api.get('/api/chat/models'),
   chatModelsRefresh: (provider) => api.post('/api/chat/models/refresh', { provider: provider || null }),
 

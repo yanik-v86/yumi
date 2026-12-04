@@ -11,10 +11,10 @@ from pathlib import Path
 
 from gi.repository import Gdk, GLib
 
-from yumi import (chat, config, doctor, ears, engines, facts, intent_log, intents_bundle,
-                  intents_remote, llm, llm_keys, memory, models, music, notes, permission,
-                  pixui, quick_replies, speaker, speaker_sherpa, system, tts, user_intents,
-                  webpanel)
+from yumi import (chat, config, conversation as dialogue, doctor, ears, engines, facts,
+                  intent_log, intents_bundle, intents_remote, llm, llm_keys, memory, models,
+                  music, notes, permission, pixui, quick_replies, speaker, speaker_sherpa,
+                  system, tts, user_intents, webpanel)
 from yumi.sprites import ui_colors
 from yumi.webpanel import catalog as webcatalog
 
@@ -61,6 +61,9 @@ class PanelMixin:
         if not messages:
             self.web_chat_rev, self.web_chat_ops = rev, ops
             return []
+        # the old file has no source: its lines were typed in the panel
+        for message in messages:
+            message.setdefault('source', 'panel')
         # every message needs an id: update/remove ops name it, not its position
         for i, message in enumerate(messages, 1):
             if not message.get('id'):
@@ -106,6 +109,97 @@ class PanelMixin:
             web.publish('chat', {'rev': self.web_chat_rev, 'ops': ops})
         except Exception:
             pass
+
+    # ---- one transcript for the voice and the panel -------------------------
+    def _chat_thread(self, sassy=None):
+        """Recent turns of the shared transcript, newest last.
+
+        The window is the same for the voice and the panel: a long silence
+        starts fresh, an active dialogue borrows the wider size, and the hard
+        cap lives in `conversation.context_window`.  Failed questions and the
+        brat's turns (while sassy mode is off) never reach the mind.
+        """
+        with self.web_chat_lock:
+            messages = list(self.web_chat)
+        s = self.settings
+        if sassy is None:
+            sassy = bool(s.get('sassy'))
+        last_ts = 0.0
+        for message in reversed(messages):
+            if (str(message.get('role') or '') in ('user', 'assistant')
+                    and str(message.get('text') or '').strip()):
+                last_ts = _as_float(message.get('ts'), 0.0)
+                break
+        try:
+            base = max(2, int(s.get('chat_history_n', 10) or 10))
+        except (TypeError, ValueError):
+            base = 10
+        try:
+            active_n = max(base, int(s.get('conversation_history_n', base) or base))
+        except (TypeError, ValueError):
+            active_n = base
+        conv = getattr(getattr(self, 'brain', None), 'conversation', None)
+        active = bool(getattr(conv, 'active', False))
+        try:
+            gap = float(s.get('conversation_gap_reset_min', 15) or 15) * 60.0
+        except (TypeError, ValueError):
+            gap = 15 * 60.0
+        limit, reset = dialogue.context_window(
+            time.time(), last_ts, active, base, active_n, gap)
+        if reset:
+            return []
+        return dialogue.transcript(messages, limit, sassy=sassy)
+
+    def _chat_note(self, role, text, source='panel', **extra):
+        """One line of the shared transcript, journaled for every open tab."""
+        text = ' '.join(str(text or '').split())
+        if not text:
+            return None
+        message = {'role': str(role or 'assistant'), 'text': text,
+                   'ts': time.time(), 'source': str(source or 'panel')}
+        for key in ('tag', 'speaker', 'speaker_label', 'reply_to'):
+            value = extra.get(key)
+            if value not in (None, ''):
+                message[key] = str(value)
+        with self.web_chat_lock:
+            op = self._web_chat_insert(message)
+            self.save_web_chat()
+        self._web_chat_publish([op])
+        return op
+
+    def _chat_note_user(self, text, source='panel', **extra):
+        return self._chat_note('user', text, source, **extra)
+
+    def _chat_note_assistant(self, text, source='panel', **extra):
+        return self._chat_note('assistant', text, source, **extra)
+
+    def _chat_mark_failed(self, message_id):
+        """A question the mind could not answer stays visible but out of context."""
+        if not message_id:
+            return
+        with self.web_chat_lock:
+            for message in self.web_chat:
+                if str(message.get('id')) == str(message_id):
+                    message['failed'] = True
+                    self.save_web_chat()
+                    break
+
+    def _chat_remember(self, text, reply, sassy):
+        """The sqlite diary is written exactly once per turn, away from her thread."""
+        if not self.settings.get('chat_memory', True):
+            return
+        s = self.settings
+        tag = memory.TAG_SASSY if sassy else None
+
+        def _remember():
+            try:
+                memory.remember('user', text, s, tag=tag)
+                if reply:
+                    memory.remember('assistant', reply, s, tag=tag)
+            except Exception:
+                pass
+
+        threading.Thread(target=_remember, daemon=True).start()
 
     def _web_chat_insert(self, message):
         """append one message and journal the insert (call under web_chat_lock)"""
@@ -469,6 +563,7 @@ class PanelMixin:
                 'speaker': self._web_speaker_snapshot(),
                 'conversation': conv,
                 'conversation_active': bool(conv.get('active')),
+                'chat': self._web_chat_snapshot(),
                 'voice_state': (self.voice_state.snapshot() if hasattr(self, 'voice_state')
                                 else {'state': 'off', 'owner': None, 'generation': 0,
                                       'since': 0, 'reason': '', 'wake_enabled': False,
@@ -500,6 +595,17 @@ class PanelMixin:
         if not light:
             data['settings_full'] = webcatalog.redact(s)
         return data
+
+    def _web_chat_snapshot(self):
+        """the one-thread state and the last line, cheap enough for every status tick"""
+        s = self.settings
+        with self.web_chat_lock:
+            last = dict(self.web_chat[-1]) if self.web_chat else {}
+            total = len(self.web_chat)
+        return {'one_thread': bool(s.get('chat_one_thread', True)),
+                'messages': total,
+                'source': str(last.get('source') or ''),
+                'failed': bool(last.get('failed'))}
 
     def _web_chat_models_status(self):
         """the last answer from the mind provider, cheap enough for every status tick"""
@@ -1089,23 +1195,33 @@ class PanelMixin:
         return target == uploads or uploads in target.parents
 
     def _web_chat(self, text):
-        """the panel's own talk with the same mind and diary, away from the GTK thread"""
+        """the panel's talk: the same mind, diary and (by default) transcript as the voice"""
         text = ' '.join(str(text or '').split())
         if not text:
             raise ValueError('a message is needed')
-        with self.web_chat_lock:
-            history = list(self.web_chat)
         s = self.settings
         lang = s.get('speech_lang', 'en')
-        n = max(2, int(s.get('chat_history_n', 10)))
-        turns = [{'role': m['role'], 'content': m['text']} for m in history[-n:]]
+        sassy = bool(s.get('sassy'))
+        tag = memory.TAG_SASSY if sassy else None
+        one = bool(s.get('chat_one_thread', True))
+        if one:
+            turns = self._chat_thread(sassy=sassy)
+        else:
+            with self.web_chat_lock:
+                history = list(self.web_chat)
+            # the switch is off: this door keeps its own typed lines, even if
+            # the same file still remembers spoken ones from before
+            history = [m for m in history
+                       if str(m.get('source') or 'panel') == 'panel']
+            n = max(2, int(s.get('chat_history_n', 10) or 10))
+            turns = [{'role': m['role'], 'content': m['text']} for m in history[-n:]]
         note = ''
         if s.get('chat_memory', True):
             try:
                 note = chat.recalled_note(memory.recall(text, s, skip_recent=len(turns)), lang, s)
             except Exception:
                 note = ''
-        messages = [{'role': 'system', 'content': chat.system_prompt(lang, bool(s.get('sassy')), s)}]
+        messages = [{'role': 'system', 'content': chat.system_prompt(lang, sassy, s)}]
         messages += turns
         if note:
             messages.append({'role': 'system', 'content': note})
@@ -1114,12 +1230,11 @@ class PanelMixin:
         assistant_id = None
         assistant_text = ''
         ops = []
-
-        with self.web_chat_lock:
-            user_op = self._web_chat_insert({'role': 'user', 'text': text, 'ts': time.time()})
-            self.save_web_chat()
+        extra = {'tag': tag} if tag else {}
+        user_op = self._chat_note_user(text, 'panel', **extra)
+        if user_op:
             ops.append(user_op)
-        self._web_chat_publish([user_op])
+        user_id = str(((user_op or {}).get('message') or {}).get('id') or '')
 
         def publish_assistant(force_save=False):
             nonlocal assistant_text
@@ -1153,7 +1268,12 @@ class PanelMixin:
                 assistant_text = ''.join(reply_parts)
                 if assistant_id is None:
                     with self.web_chat_lock:
-                        entry = {'role': 'assistant', 'text': assistant_text, 'ts': time.time()}
+                        entry = {'role': 'assistant', 'text': assistant_text,
+                                 'ts': time.time(), 'source': 'panel'}
+                        if tag:
+                            entry['tag'] = tag
+                        if user_id:
+                            entry['reply_to'] = user_id
                         ins_op = self._web_chat_insert(entry)
                         assistant_id = str((ins_op.get('message') or {}).get('id') or '')
                         self.save_web_chat()
@@ -1189,24 +1309,16 @@ class PanelMixin:
                 if remove_op:
                     ops.append(remove_op)
                     self._web_chat_publish([remove_op])
+                self._chat_mark_failed(user_id)
+        else:
+            self._chat_mark_failed(user_id)
 
         with self.web_chat_lock:
             rev = self.web_chat_rev
             history_len = len(self.web_chat)
 
-        sassy = bool(s.get('sassy'))
         if s.get('chat_memory', True) and bool(s.get('sassy')) == sassy:
-            tag = memory.TAG_SASSY if sassy else None
-
-            def _remember():
-                try:
-                    memory.remember('user', text, s, tag=tag)
-                    if reply:
-                        memory.remember('assistant', reply, s, tag=tag)
-                except Exception:
-                    pass
-
-            threading.Thread(target=_remember, daemon=True).start()
+            self._chat_remember(text, reply, sassy)
         return {'reply': reply or '', 'recalled': note != '',
                 'history': history_len, 'rev': rev, 'ops': ops}
 

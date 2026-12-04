@@ -281,6 +281,7 @@ class Brain(Extras):
         self.last_hour = int(time.localtime().tm_hour)  # the hour she last chimed, so she does not repeat
         self.moth = Moth(self)
         self.chat_history = []          # what you asked and what she answered, the last few turns
+        self._hear_source = 'voice'     # 'voice' or 'ask': where the next phrase came from
         self.last_chat_exchange_at = 0.0  # monotonic time of the last voice-chat exchange
         self.conversation = dialogue.Conversation(
             timeout=self.settings.get('conversation_timeout_s', 10))
@@ -1100,6 +1101,7 @@ class Brain(Extras):
                     ('set', 'chat_stream', t('chat_stream')),
                     ('set', 'chat_history_n', t('chat_history_n')),
                     ('set', 'chat_memory', t('chat_memory')),
+                    ('set', 'chat_one_thread', t('chat_one_thread')),
                     ('set', 'conversation_mode', t('conversation_mode')),
                     ('set', 'conversation_timeout_s', t('conversation_timeout_s')),
                     ('set', 'conversation_gap_reset_min', t('conversation_gap_reset_min')),
@@ -1120,6 +1122,7 @@ class Brain(Extras):
                      t('user_intents_require_signature'))]
             if self.settings.get('web_panel'):
                 rows.append(('web_open', None, t('web_open')))
+                rows.append(('web_chat', None, t('web_chat')))
                 rows.append(('web_intents', None, t('web_intents')))
                 rows.append(('web_copy', None, t('web_copy')))
                 rows.append(('web_rotate', None, t('web_rotate')))
@@ -1333,6 +1336,10 @@ class Brain(Extras):
         elif action == 'web_open':
             self.menu = None
             self.requests.append(('web_open',))
+        elif action == 'web_chat':
+            self.menu = None
+            self.close_radial()
+            self.requests.append(('web_chat',))
         elif action == 'web_intents':
             self.menu = None
             self.close_radial()
@@ -1658,6 +1665,7 @@ class Brain(Extras):
             self.heard_text(text, wake=True, alt=alt, fallback=fallback,
                             speaker=speaker)   # the question is whole
             return
+        self._hear_source = 'voice'         # nothing was said: the next phrase is voice
         if self.say('woke_ask'):            # the name alone: she asks right away what you wanted
             self.listening = True
             self.requests.append(('listen', 15))
@@ -1885,6 +1893,8 @@ class Brain(Extras):
             if pid:
                 entry['speaker'] = pid
                 entry['speaker_label'] = self._voice_label(pid)
+        source = str(getattr(self, '_hear_source', 'voice') or 'voice')
+        self._hear_source = 'voice'          # one phrase, one source
         self.chat_history.append(entry)
         del self.chat_history[:-limit]  # the recent turn goes along; in an active
                                         # dialogue the window is a little wider
@@ -1902,9 +1912,14 @@ class Brain(Extras):
         # mind discuss «первое/второе ухо» instead of answering the question —
         # the phrase that reached her was enough, and the other reading stays
         # a local hint only (never a line the model has to arbitrate).
+        meta = {'text': text, 'source': source}
+        if entry.get('speaker'):
+            meta['speaker'] = str(entry['speaker'])
+        if entry.get('speaker_label'):
+            meta['speaker_label'] = str(entry['speaker_label'])
         self.thinking = True
         self.conversation.waiting_answer = True   # hold the ears until this answer lands
-        self.requests.append(('chat_ask', history))
+        self.requests.append(('chat_ask', history, meta))
 
     def params_report(self, lang='en'):
         """what she is made of right now, in one breath: her ears, her name ear,
@@ -2211,6 +2226,87 @@ class Brain(Extras):
     def _voice_confirm_web(self, ok):
         """the old browser button: once / deny on the pending command"""
         return bool(self.answer_permission('once' if ok else 'deny', 'panel')['decided'])
+
+    def command_kind(self, text, alt=''):
+        """What would a typed phrase run if it came through her ears?
+
+        A pure check for the Talk field: it mirrors the order of heard_text()
+        (stop, a pending answer, music, buttons, notes, the skills that answer
+        without the mind, the user's own rules) but executes nothing and writes
+        nothing.  '' means the phrase belongs to the mind.
+        """
+        text = ' '.join(str(text or '').split())
+        alt = ' '.join(str(alt or '').split()) if alt else ''
+        if not text:
+            return ''
+        s = self.settings
+        lang = s.get('speech_lang', 'en')
+        try:
+            line = max(0.0, min(1.0, float(s.get('nlu_confidence', 0.6))))
+        except (TypeError, ValueError):
+            line = 0.6
+        if stop_command(text, _wake_spellings(s.get('wake_word'))):
+            return 'stop'
+        if getattr(self, 'pending_permission', None):
+            return 'permission'
+        if getattr(self, 'note_pending', False):
+            return 'note'
+        if s.get('music_skill', True):
+            if (music_control_text(text, lang)
+                    or (alt and alt != text and music_control_text(alt, lang))):
+                return 'music'
+        if s.get('nlu', True):
+            try:
+                self.actions_check()
+            except Exception:
+                pass
+            custom = getattr(self, 'custom', None) or []
+            if custom:
+                use_mind = bool(s.get('intents', True))
+                hit = nlu.recognize(text, custom, use_intents=use_mind,
+                                    min_confidence=line)
+                if not hit and alt and alt != text:
+                    hit = nlu.recognize(alt, custom, use_intents=use_mind,
+                                        min_confidence=line)
+                if hit:
+                    return 'button'
+        if s.get('music_skill', True):
+            # only after the buttons: «включи свет» is theirs, «включи рамштайн» is hers
+            if (music_control_text(text, lang, guess=True)
+                    or (alt and alt != text
+                        and music_control_text(alt, lang, guess=True))):
+                return 'music'
+        if s.get('notes_voice', True):
+            if notes.voice_intent(text) or (alt and alt != text
+                                            and notes.voice_intent(alt)):
+                return 'note'
+        if chat.time_question(text):
+            return 'time'
+        if chat.weather_question(text) is not None:
+            return 'weather'
+        if chat.joke_question(text):
+            return 'joke'
+        if chat.params_question(text):
+            return 'params'
+        if acquaintance_command(text) or (alt and alt != text
+                                          and acquaintance_command(alt)):
+            return 'acquaintance'
+        if self._name_question(text) or (alt and alt != text
+                                         and self._name_question(alt)):
+            return 'name'
+        if s.get('user_intents', True):
+            try:
+                data = self.user_intents_check()
+            except Exception:
+                data = {}
+            intents = data.get('intents') or []
+            if intents:
+                hit = user_intents.match(text, intents, min_confidence=line)
+                if not hit and alt and alt != text:
+                    hit = user_intents.match(alt, intents, min_confidence=line)
+                if hit:
+                    return 'intent'
+        return ''
 
     def voice_intent(self, text, alt=''):
         """the user's own voice commands: the «phrases» and «keywords» written

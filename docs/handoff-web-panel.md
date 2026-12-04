@@ -190,6 +190,7 @@ ctx.navigate(id)
 | GET | `/api/file/preview?path=…` | превью изображения |
 | GET/POST | `/api/timer` | состояние / `{action, seconds}` |
 | POST | `/api/ask` | короткий вопрос уму |
+| POST | `/api/chat/command` | `{text}` → `{kind, queued, reply, ops, rev}`; местный навык или своё правило выполняется как голосом, `kind:""` — фраза уму |
 | GET | `/api/chat/history` | `{ok, messages, rev}` — старый массив `messages` сохранён, добавилась ревизия |
 | POST | `/api/chat` | `{text}` → `{reply, history, rev, ops}`; insert-опубликуется и в SSE, и в ответе |
 | GET | `/api/chat/ops?since=<rev>` | журнал операций после ревизии, для догоняющей вкладки |
@@ -298,6 +299,11 @@ API-вызова или SSE-события для диалога нет: пан�
 что и GTK. История чата хранится как `{messages, rev, ops}`; `rev`
 растёт на каждую операцию, SSE `chat` несёт `{rev, ops:[insert|update|remove|clear]}`,
 а `pages/chat.js` применяет журнал по ревизиям и перезагружает всю историю при пропуске.
+С `chat_one_thread` (включён по умолчанию) этот же журнал — общая нить голоса и
+панели: сообщения несут `source` (`panel` | `voice` | `ask`), голосовые ходы
+подписываются `speaker_label`, а недавний контекст для обеих дверей собирает
+`conversation.transcript(...)`. Подробности — `docs/handoff-chat-voice-thread.md`.
+Состояние нити лежит в `runtime.chat = {one_thread, messages, source, failed}`.
 
 `WebBridge` (см. `yumi/ui/bridge.py`) — контракт между HTTP и приложением:
 `snapshot, configs, config_get, config_save, actions_get, actions_save, action_run,
