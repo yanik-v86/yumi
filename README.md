@@ -840,7 +840,10 @@ participants of the current talk (the profiles stay).
 
 A known voice can keep talking without the name. A second phrase that scores just below
 the verify threshold is still matched to the closest profile — the same speaker saying
-different words no longer gets dropped by the gate. If an unknown voice addresses her
+different words no longer gets dropped by the gate. An invitation to keep talking
+(«давай пообщаемся», «поговорим») also counts as addressed. If auto-enrolment left
+several profiles of one voice («Голос 4» and «Голос 9»), the follow-up recognises them
+as the same participant and does not close the talk. If an unknown voice addresses her
 during the follow-up window, Yumi enrols them and adds them to the talk; by default
 one addressed phrase is enough. **When a new voice joins** can require two addressed
 phrases in a row (`strict`) or disable auto-join (`off`). Conversation between

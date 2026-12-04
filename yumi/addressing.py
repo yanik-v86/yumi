@@ -81,6 +81,19 @@ WISH_WORDS = frozenset((
     'want', 'need', 'wish',
 ))
 
+# an invitation to keep talking is addressed to her even though it carries no
+# question, no second person and no command: «нет, я ничего не меняю, давай
+# пообщаемся» was routed to background talk and closed the follow-up window.
+CONVERSATION_WORDS = frozenset((
+    'пообщаемся', 'пообщаться', 'пообщайся',
+    'поговорим', 'поговорить', 'поговори',
+    'поболтаем', 'поболтать', 'поболтай',
+    'разговаривать', 'разговариваем', 'разговаривай',
+    'общаться', 'общаемся', 'общайся',
+    'продолжим', 'продолжить', 'продолжай',
+    'chat', 'talk', 'converse',
+))
+
 # greetings and the polite words that only make sense when the phrase is for her
 ADDRESS_WORDS = frozenset((
     'привет', 'приветик', 'здравствуй', 'здравствуйте', 'доброе', 'добрый',
@@ -170,6 +183,8 @@ def _addressed(toks):
     for token in toks:
         head = token.split('-')[0]
         if head in SECOND_PERSON or head in ADDRESS_WORDS:
+            return True
+        if head in CONVERSATION_WORDS:
             return True
     if 'мне' in toks and any(token in MOOD_WORDS for token in toks):
         return True
@@ -281,6 +296,8 @@ def addressee(text, labels=()):
     for token in toks:
         head = token.split('-')[0]
         if head in SECOND_PERSON or head in ADDRESS_WORDS:
+            return 'yumi'
+        if head in CONVERSATION_WORDS:
             return 'yumi'
     if 'мне' in toks and any(token in MOOD_WORDS for token in toks):
         return 'yumi'

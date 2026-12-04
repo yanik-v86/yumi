@@ -237,10 +237,32 @@ def speaker_gate(text, spk, conv, hints):
         return 'ignore'
     if spk['status'] == 'known' and spk['id'] in conv.participants:
         return 'pass'
+    if spk['status'] == 'known':
+        twin = same_voice(spk['id'], conv.participants)   # «Голос 4» / «Голос 9»
+        if twin:
+            return 'pass'                   # the same person, enrolled twice
     if spk['status'] == 'unknown' and spk.get('quality') and spk.get('joined_id'):
         return 'join'                       # только в follow-up и policy != off
     return 'ignore'
 ```
+
+### 4.6 Продолжение разговора без вопроса и команды
+
+Владелец требует отвечать только на обращённые реплики, поэтому `route()` не
+пропускает фоновую речь. Но приглашение продолжить беседу не содержит ни вопроса,
+ни второго лица, ни команды: «нет, я ничего не меняю, давай пообщаемся» уходило в
+`ignore`, и follow-up окно закрывалось после первой же фразы. Такие глаголы
+(`пообщаемся`, `поговорим`, `поболтаем`, `разговаривать`, `общаться`, `продолжим`)
+входят в `addressing.CONVERSATION_WORDS` и считаются обращением к Юми.
+
+Второй источник той же ошибки — голосовые двойники. Авто-enroll при wake-word
+может оставить несколько профилей одного человека (в живом файле владельца —
+26 штук, `spk_04` и `spk_09` у одного голоса). Follow-up фраза попадает в
+двойника, а гейт видел «known, но не участник» и закрывал диалог с
+`reason='speaker'`. `speaker.same_voice()` сравнивает сами сэмплы профилей
+(максимальный косинус) и, если двойник ближе `SOFT_MATCH_SCORE` к участнику,
+гейт отвечает как участнику. Разные известные голоса по-прежнему остаются
+снаружи окна.
 
 ---
 
@@ -286,8 +308,10 @@ def speaker_gate(text, spk, conv, hints):
 ## 7. Тесты
 
 - `tests/test_speaker.py`: хранилище, порог, quality, source, битый файл, поддельный бэкенд модели.
-- `tests/test_addressing.py`: «как дела?», «Борис, где ключи?», «он сказал, что придёт».
-- `tests/test_speaker_gate.py`: stop, выключенная фича, known, unknown+адресация, other, короткая фраза.
+- `tests/test_addressing.py`: «как дела?», «Борис, где ключи?», «он сказал, что придёт»,
+  «давай пообщаемся» как обращение.
+- `tests/test_speaker_gate.py`: stop, выключенная фича, known, unknown+адресация, other,
+  короткая фраза, двойник голоса продолжает диалог, другой known-голос — нет.
 - `tests/test_conversation_mode.py`: участники живут до `close()`, сброс по таймауту.
 - `tests/test_webpanel.py`: схема настроек, `/api/status`, CSRF, роуты speaker, отсутствие embedding'ов в ответе.
 

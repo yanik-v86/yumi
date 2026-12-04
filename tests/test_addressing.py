@@ -22,7 +22,9 @@ for said in ('включи музыку', 'выключи свет', 'поста
 for said in ('как дела', 'что нового', 'где ты', 'почему небо синее',
              'который час', 'ты меня слышишь', 'привет', 'спасибо', 'доброе утро',
              'мне скучно', 'я хочу пиццу', 'я устал', 'i want pizza',
-             'how are you', 'what is your name', 'hello', 'thanks'):
+             'how are you', 'what is your name', 'hello', 'thanks',
+             'давай пообщаемся', 'нет я ничего не меняю давай пообщаемся',
+             'поговорим ещё', 'поболтаем'):
     assert addressing.route(said) == 'chat', said
 
 # background talk with no address at all is nobody's wish

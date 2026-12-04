@@ -160,6 +160,43 @@ def test_short_or_unaddressed_newcomer_stays_out(monkeypatch, tmp_path):
     assert not asked(br)
 
 
+def test_same_voice_twin_keeps_the_dialogue(monkeypatch, tmp_path):
+    """One person enrolled twice must not close their own dialogue.
+
+    Wake auto-enrolment leaves «Голос 4» and «Голос 9» for the same voice; the
+    follow-up phrase then matches the twin.  The gate has to see that the twin
+    is the participant and answer, not treat the owner as an outsider.
+    """
+    monkeypatch.setenv('YUMI_SPEAKER_FILE', str(tmp_path / 'speakers.json'))
+    pid = profiles.enroll([1.0, 0.0], 'Николай', source='manual')
+    twin = profiles.enroll([0.6, 0.8], 'Голос 2', source='wake')
+    assert twin != pid
+    assert profiles.cosine([1.0, 0.0], [0.6, 0.8]) >= profiles.SOFT_MATCH_SCORE
+
+    br = make_brain(monkeypatch, tmp_path)
+    br.conversation.add_participant(pid)
+    br.heard_text('давай пообщаемся', wake=True, followup=True,
+                  speaker=known(twin))
+
+    assert len(asked(br)) == 1
+    assert br.conversation.active
+    assert br.chat_history[0]['speaker'] == pid   # signed as the participant
+    assert br.conversation.last_speaker == pid
+
+
+def test_other_known_voice_is_still_an_outsider(monkeypatch, tmp_path):
+    """A genuinely different known voice does not get into an open dialogue."""
+    monkeypatch.setenv('YUMI_SPEAKER_FILE', str(tmp_path / 'speakers.json'))
+    pid = profiles.enroll([1.0, 0.0], 'Николай', source='manual')
+    other = profiles.enroll([0.0, 1.0], 'Борис', source='join')
+    assert other != pid
+    br = make_brain(monkeypatch, tmp_path)
+    br.conversation.add_participant(pid)
+    br.heard_text('как дела?', wake=True, followup=True, speaker=known(other))
+    assert not asked(br)
+    assert not br.conversation.active
+
+
 def test_join_policy_off(monkeypatch, tmp_path):
     br = make_brain(monkeypatch, tmp_path, {'speaker_join_policy': 'off'})
     br.conversation.add_participant('spk_01')

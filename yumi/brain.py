@@ -1517,6 +1517,22 @@ class Brain(Extras):
             'policy': str(self.settings.get('speaker_join_policy', 'addressed')),
         }
 
+    def _same_dialogue_voice(self, pid):
+        """the participant profile that is really the same voice as ``pid``.
+
+        Wake auto-enrolment can leave several profiles of one person («Голос 4»
+        and «Голос 9»).  A follow-up then matches a twin and the gate used to
+        treat the owner as an outsider, closing the dialogue after one phrase.
+        Profiles are compared by their own samples, not by the phrase score.
+        """
+        if not pid:
+            return None
+        try:
+            from . import speaker as voices
+            return voices.same_voice(pid, self.conversation.participants)
+        except Exception:                   # noqa: BLE001 - a gate must never throw
+            return None
+
     def _speaker_gate(self, text, raw, spk, join, wake=False):
         """'pass' — her words, 'join' — a newcomer, 'ignore' — somebody else's talk.
 
@@ -1543,10 +1559,22 @@ class Brain(Extras):
             self._speaker_last_event = 'ignored'
             return 'ignore'
         status = spk.get('status')
-        if status == 'known' and str(spk.get('id')) in conv.participants:
-            conv.participant_seen(str(spk.get('id')))
-            self._speaker_last_event = 'recognized'
-            return 'pass'
+        known_id = str(spk.get('id') or '')
+        if status == 'known':
+            if known_id in conv.participants:
+                conv.participant_seen(known_id)
+                self._speaker_last_event = 'recognized'
+                return 'pass'
+            twin = self._same_dialogue_voice(known_id)
+            if twin:
+                # The same person was enrolled twice; the phrase landed on the
+                # twin («Голос 9») instead of the profile that opened the
+                # window («Голос 4»).  Answer as the participant, not as a
+                # stranger, or the second phrase of every dialogue is lost.
+                spk['id'] = twin
+                conv.participant_seen(twin)
+                self._speaker_last_event = 'recognized'
+                return 'pass'
         policy = self.settings.get('speaker_join_policy', 'addressed')
         if (status == 'unknown' and join and spk.get('quality')
                 and spk.get('joined_id') and policy != 'off'):

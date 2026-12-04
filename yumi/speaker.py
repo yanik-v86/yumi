@@ -244,6 +244,35 @@ class SpeakerStore:
         vec = _vector(embedding)
         return self._best(vec) if vec is not None else (None, 0.0)
 
+    def same_voice(self, pid, candidates, line=SOFT_MATCH_SCORE):
+        """The candidate profile that is the same voice as ``pid``, or None.
+
+        Wake auto-enrolment can leave several profiles of one person («Голос 4»
+        and «Голос 9»): a follow-up phrase then lands on a twin instead of the
+        profile that opened the dialogue.  Compare the profiles' own samples
+        rather than one phrase, so a low phrase score cannot hide the voice.
+        """
+        row = next((p for p in self.profiles if p['id'] == str(pid)), None)
+        if row is None:
+            return None
+        try:
+            limit = max(0.0, min(1.0, float(line)))
+        except (TypeError, ValueError):
+            limit = SOFT_MATCH_SCORE
+        vecs = _vecs(row)
+        for cid in candidates or ():
+            cid = str(cid)
+            if cid == str(pid):
+                return cid
+            other = next((p for p in self.profiles if p['id'] == cid), None)
+            if other is None:
+                continue
+            score = max((cosine(a, b) for a in vecs for b in _vecs(other)),
+                        default=0.0)
+            if score >= limit:
+                return cid
+        return None
+
     def add_sample(self, pid, embedding, label=None, info=None):
         """Attach one more reading of an already-known voice to its profile."""
         profile = next((p for p in self.profiles if p['id'] == pid), None)
@@ -462,6 +491,19 @@ def verify(embedding, threshold=DEFAULT_THRESHOLD, enabled=True):
 def closest(embedding):
     """(pid, raw score) without a threshold — for the wake near-miss path."""
     return store().closest(embedding)
+
+
+def same_voice(pid, candidates, line=SOFT_MATCH_SCORE, reload=True):
+    """The candidate that is the same physical voice as ``pid``, or None.
+
+    ``reload=True`` sees samples the ears daemon added since this process last
+    read the file.  Used by the dialogue gate: a follow-up may match a twin
+    profile of the person who opened the window.
+    """
+    shared = store()
+    if reload:
+        shared.load()
+    return shared.same_voice(pid, candidates, line)
 
 
 def add_sample(pid, embedding, label=None, info=None):

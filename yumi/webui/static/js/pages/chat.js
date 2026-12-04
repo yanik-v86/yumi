@@ -9,6 +9,10 @@ export function render(view, ctx) {
   let lastRev = 0;               // the last chat revision this tab has applied
   let syncing = false;
   let pendingOps = [];
+  let pendingBubble = null;      // the answer bubble the model is filling
+  let pendingBubbleBound = false; // it already carries the server's message id
+  let pendingAssistantId = null;
+  let pendingUserSeen = false;   // our own user line came back from the journal
 
   view.append(
     el('h2', { class: 'pagehead', text: lang() === 'ru' ? 'Разговор' : 'Talk' }),
@@ -216,17 +220,43 @@ export function render(view, ctx) {
     return node;
   }
 
+  function setMessageText(node, text) {
+    const meta = node.querySelector('.meta');
+    node.textContent = text;
+    node.dataset.text = String(text == null ? '' : text);
+    if (meta) node.append(meta);
+  }
+
+  function setMessageMeta(node, ts) {
+    if (!ts) return;
+    const meta = node.querySelector('.meta');
+    if (meta) meta.textContent = fmtClock(ts);
+    else node.append(el('span', { class: 'meta', text: fmtClock(ts) }));
+  }
+
   function addMessage(role, text, ts = Date.now() / 1000, id = null, temp = false) {
     const stick = nearBottom();
-    log.append(messageNode(role, text, ts, id, temp));
+    const node = messageNode(role, text, ts, id, temp);
+    // The answer bubble marks the end of the talk while the model streams.
+    // A late journal insert (the real user line, for one) must land above it,
+    // so the bubble never jumps over the user's message.
+    const anchor = role !== 'assistant' && pendingBubble && pendingBubble.parentNode === log
+      ? pendingBubble : null;
+    if (anchor) log.insertBefore(node, anchor);
+    else log.append(node);
     if (stick) log.scrollTop = log.scrollHeight;
   }
 
   function removeTemp(role, text) {
+    let removed = 0;
     for (const node of [...log.children]) {
       if (node.dataset?.temp === '1' && node.classList.contains(role)
-          && node.dataset.text === String(text || '')) node.remove();
+          && node.dataset.text === String(text || '')) {
+        node.remove();
+        removed += 1;
+      }
     }
+    return removed;
   }
 
   // One SSE op, or a batch returned with an HTTP response.  Revisions make
@@ -246,22 +276,26 @@ export function render(view, ctx) {
       if (!op || !op.rev || op.rev <= lastRev) continue;
       const m = op.message;
       if (op.op === 'insert' && m) {
-        removeTemp(m.role, m.text);
-        addMessage(m.role, m.text, m.ts, m.id);
-        if (m.role === 'assistant' && String(m.text || '').trim()) {
-          log.querySelector('.msg.typing')?.remove();
+        if (m.role === 'assistant' && pendingBubble && pendingUserSeen && !pendingBubbleBound
+            && pendingBubble.parentNode === log) {
+          // The model's answer takes over the bubble already on screen instead
+          // of adding (and reordering) a second one.
+          pendingBubbleBound = true;
+          pendingAssistantId = String(m.id);
+          pendingBubble.classList.remove('typing');
+          pendingBubble.dataset.id = String(m.id);
+          setMessageText(pendingBubble, m.text);
+          setMessageMeta(pendingBubble, m.ts);
+        } else {
+          const replaced = removeTemp(m.role, m.text);
+          if (m.role === 'user' && replaced) pendingUserSeen = true;
+          addMessage(m.role, m.text, m.ts, m.id);
         }
       } else if (op.op === 'update' && op.id) {
         const node = [...log.children].find((n) => n.dataset?.id === String(op.id));
         if (node) {
-          const text = op.patch?.text ?? '';
-          const meta = node.querySelector('.meta')?.textContent || '';
-          node.textContent = text;
-          node.dataset.text = String(text);
-          if (meta) node.append(el('span', { class: 'meta', text: meta }));
-          if (node.classList.contains('assistant') && String(text).trim()) {
-            log.querySelector('.msg.typing')?.remove();
-          }
+          node.classList.remove('typing');
+          setMessageText(node, op.patch?.text ?? '');
         }
       } else if (op.op === 'remove' && op.id) {
         const node = [...log.children].find((n) => n.dataset?.id === String(op.id));
@@ -316,26 +350,57 @@ export function render(view, ctx) {
     if (empty) empty.remove();
     // optimistic line; the insert op replaces it by its real id/timestamp
     addMessage('user', text, Date.now() / 1000, null, true);
-    const typing = el('div', { class: 'msg assistant typing', text: lang() === 'ru' ? 'думает' : 'thinking' });
-    log.append(typing);
+    // A normal answer bubble from the start: it stays in one place while the
+    // model's streaming reply is written into it.
+    pendingBubble = messageNode('assistant', lang() === 'ru' ? 'думает' : 'thinking', null);
+    pendingBubble.classList.add('typing');
+    pendingBubbleBound = false;
+    pendingAssistantId = null;
+    pendingUserSeen = false;
+    log.append(pendingBubble);
     log.scrollTop = log.scrollHeight;
     try {
       const data = await api.post('/api/chat', { text });
-      typing.remove();
       // SSE may have arrived first; the revision check makes this a safe replay
       applyOps(data.ops, data.rev);
-      if (!data.reply) {
-        const hasAssistant = [...log.children].some((n) => n.classList.contains('assistant') && !n.classList.contains('typing') && n.dataset?.text);
-        if (!hasAssistant) addMessage('assistant', lang() === 'ru' ? '…' : '…');
-      } else if (!data.ops?.length) {
-        addMessage('assistant', data.reply);
+      const live = pendingBubble && pendingBubble.parentNode === log ? pendingBubble : null;
+      const byId = pendingAssistantId
+        ? [...log.children].find((n) => n.dataset?.id === pendingAssistantId) : null;
+      if (byId && live && live !== byId) live.remove();
+      const answer = byId || live;
+      if (data.reply) {
+        if (answer) {
+          answer.classList.remove('typing');
+          setMessageText(answer, data.reply);
+        } else if (![...log.children].some((n) => n.classList.contains('assistant')
+            && String(n.dataset?.text || '').trim())) {
+          addMessage('assistant', data.reply);
+        }
+      } else {
+        const hasAnswer = [...log.children].some((n) => n.classList.contains('assistant')
+          && !n.classList.contains('typing') && String(n.dataset?.text || '').trim());
+        if (!hasAnswer) {
+          if (answer) {
+            answer.classList.remove('typing');
+            setMessageText(answer, '…');
+          } else addMessage('assistant', '…');
+        }
       }
       ctx.refreshStatus();
     } catch (err) {
-      typing.remove();
-      addMessage('system', `${lang() === 'ru' ? 'ошибка' : 'error'}: ${err.message}`);
+      if (pendingBubble && pendingBubble.parentNode === log) {
+        pendingBubble.classList.remove('typing');
+        pendingBubble.className = 'msg system';
+        setMessageText(pendingBubble, `${lang() === 'ru' ? 'ошибка' : 'error'}: ${err.message}`);
+      } else {
+        addMessage('system', `${lang() === 'ru' ? 'ошибка' : 'error'}: ${err.message}`);
+      }
       errToast(err);
     } finally {
+      pendingBubble = null;
+      pendingBubbleBound = false;
+      pendingAssistantId = null;
+      pendingUserSeen = false;
       sending = false;
       send.disabled = false;
       input.focus();
