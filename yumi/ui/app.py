@@ -97,6 +97,7 @@ class App(PanelMixin, SensesMixin, Gtk.Application):
                                    screenshot=lambda p: self.ev(lambda b: b.world('screenshot', file=p.name)))
         self.brain = Brain(self.meta, self.settings, self.state, self.speech, self.painter.measure,
                            scale=scale, now=time.monotonic(), recent=self.recent.list)
+        self.brain.started = self.started      # «сколько Юми онлайн» in her status
         self.brain.outfit_names = Meta.outfits(config.SPRITES)
         self.wake_on = False             # the wake-word loop is running or not
         self.wake_thread = None

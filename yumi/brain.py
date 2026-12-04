@@ -1814,6 +1814,11 @@ class Brain(Extras):
         if chat.time_question(text):       # the clock she reads herself, no mind needed
             self.say('chat_time', time=chat.the_time(lang))
             return
+        if chat.status_question(text) or (alt and alt != text
+                                          and chat.status_question(alt)):
+            line, spoken = self.status_report(lang)
+            self.say_text(line, spoken=spoken)
+            return
         where = chat.weather_question(text)
         if where is not None:              # the weather is worth one little peek outside
             if not where:                  # no place named: her city from the settings,
@@ -1920,6 +1925,44 @@ class Brain(Extras):
         self.thinking = True
         self.conversation.waiting_answer = True   # hold the ears until this answer lands
         self.requests.append(('chat_ask', history, meta))
+
+    def status_mind(self):
+        """the provider that answers for her, whether it is reachable now and the
+        model wired into her mind — the same record the panel's Providers page sees"""
+        s = self.settings
+        pid = str(s.get('chat_provider') or '')
+        rec = llm.get(s, pid)
+        model = str(s.get('chat_model') or (rec or {}).get('default_model') or '')
+        if not rec:
+            return {'provider': pid or '', 'model': model,
+                    'available': False, 'enabled': False}
+        enabled = bool(rec.get('enabled', True))
+        available = False
+        if enabled:
+            try:
+                available = bool(chat.alive(s, timeout=0.8))
+            except Exception:               # noqa: BLE001 - a pulse must never crash
+                available = False
+        return {'provider': str(rec.get('name') or pid), 'model': model,
+                'available': available, 'enabled': enabled}
+
+    def status_report(self, lang='en'):
+        """the machine at a glance: warnings first, then the quiet facts.  The
+        panel's Talk field runs the same command through command_kind()"""
+        from . import sysinfo
+        try:
+            snap = sysinfo.snapshot()
+            snap['mind'] = self.status_mind()
+            started = getattr(self, 'started', None)
+            if started:
+                snap['yumi_uptime'] = max(0, int(time.time() - started))
+            line = sysinfo.report(snap, lang)
+        except Exception:                   # noqa: BLE001 - a status must never crash
+            line = {}
+        text = str(line.get('text') or '').strip()
+        if not text:
+            text = 'Статус недоступен' if str(lang) == 'ru' else 'Status unavailable'
+        return text, str(line.get('spoken') or text)
 
     def params_report(self, lang='en'):
         """what she is made of right now, in one breath: her ears, her name ear,
@@ -2282,6 +2325,9 @@ class Brain(Extras):
                 return 'note'
         if chat.time_question(text):
             return 'time'
+        if chat.status_question(text) or (alt and alt != text
+                                          and chat.status_question(alt)):
+            return 'status'
         if chat.weather_question(text) is not None:
             return 'weather'
         if chat.joke_question(text):

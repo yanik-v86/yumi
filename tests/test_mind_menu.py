@@ -3,6 +3,7 @@
 Run: python3 tests/test_mind_menu.py"""
 import copy
 import sys
+import time
 from pathlib import Path
 
 import gi
@@ -59,5 +60,27 @@ for lang in ('ru', 'en'):
     b.requests.clear()
     b.do('chat_refresh', None)
     assert ('chat_models',) in b.requests
+
+    # «статус» is a built-in skill in both languages and reaches the same
+    # command_kind() the browser panel's Talk field asks; a longer phrase about
+    # an order stays with the mind
+    assert b.command_kind('статус') == 'status'
+    assert b.command_kind('system status') == 'status'
+    assert b.command_kind('статус заказа') != 'status'
+    # the provider line and how long Yumi herself has been online, without a
+    # network probe: this fake provider is switched off on purpose
+    b.settings['chat_provider'] = 'fake'
+    b.settings['chat_model'] = 'fake-model'
+    b.settings['llm_providers'] = [{
+        'id': 'fake', 'name': 'Fake', 'kind': 'ollama',
+        'url': 'http://127.0.0.1:1', 'default_model': 'fake-model',
+        'enabled': False, 'models': []}]
+    b.started = time.time() - 90
+    line, spoken = b.status_report(lang)
+    assert line.startswith('Статус' if lang == 'ru' else 'Status'), line
+    assert ' • ' in line and spoken, (line, spoken)
+    assert ('Мозги: Fake выключен, модель fake-model' if lang == 'ru'
+            else 'Mind: Fake is off, model fake-model') in line, line
+    assert ('Юми онлайн 1 мин' if lang == 'ru' else 'Yumi online 1m') in line, line
 
 print('ok')

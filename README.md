@@ -727,7 +727,12 @@ Say «расскажи анекдот» (or «tell me a joke») and she asks her
 then tells it out loud. Every joke is written into her diary with its vectors and a tag —
 the polite ones and the «Sassy 18+» ones apart. And «кто играет» («what's playing») she
 answers by herself too:
-the artist and the track of whatever is sounding right now.
+the artist and the track of whatever is sounding right now. «Статус» (or «system status»)
+is a short look at the machine: processor, memory, disk, battery, network, temperature and
+uptime. She also names her mind — the provider, whether it is available now and which model
+is wired in — and how long Yumi herself has been online. What matters — a low battery, full
+memory, little free space, overheating, no network, an unavailable provider — is named
+first, the rest follows. The same command works in the browser panel's Talk field.
 
 **Facts, not fiction.** **Settings → Her → Facts in chatter** (`chatter_facts`) decides what
 she says while idle: `mixed` (the default — facts alternate with her usual chatter, and the

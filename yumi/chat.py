@@ -280,6 +280,32 @@ def time_question(text):
         ['время'], ['времени'], ['времечко'], ['time'])
 
 
+# «статус» is a command of its own, so the bare word counts; longer phrases
+# about the machine do too, while «статус заказа» is somebody else's question
+STATUS_Q_RE = re.compile(
+    r'^\s*(?:юми[,\s]+)?(?:покажи\s+|скажи\s+|дай\s+)?(?:систем\w*\s+)?'
+    r'статус(?:\s+систем\w*)?\s*[?!.]*\s*$'
+    r'|\bсостояни[ея]\s+(?:систем\w*|компьютер\w*|ноутбук\w*|пк)\b'
+    r'|\bкак\s+(?:дела\s+)?(?:у\s+)?(?:систем\w*|компьютер\w*|ноутбук\w*|пк)\b'
+    r'|\bчто\s+(?:у\s+тебя\s+)?(?:с|у)\s+(?:систем\w*|компьютер\w*|ноутбук\w*|пк)\b'
+    r'|\bпроверь\s+(?:систем\w*|компьютер\w*|ноутбук\w*|пк)\b'
+    r"|^\s*(?:yumi[,\s]+)?(?:show\s+|give\s+me\s+)?(?:the\s+)?"
+    r'system\s+status\s*[?!.]*\s*$'
+    r'|^\s*(?:yumi[,\s]+)?(?:show\s+|give\s+me\s+)?status'
+    r'(?:\s+report)?\s*[?!.]*\s*$'
+    r'|\bsystem\s+(?:status|check)\b|\bstatus\s+report\b'
+    r"|\bhow(?:'s|’s|\s+is|\s+are)\s+(?:the\s+)?(?:system|computer|pc|laptop)\b"
+    r'|\bcheck\s+(?:the\s+)?(?:system|computer|pc|laptop)\b'
+    r"|\bwhat(?:'s|’s|\s+is)\s+going\s+on\s+with\s+(?:the\s+)?"
+    r'(?:system|computer|pc|laptop)\b')
+
+
+def status_question(text):
+    """True when the phrase asks for a short status of the machine she lives on"""
+    t = ' '.join(str(text or '').lower().split()).strip(' ?!.,')
+    return bool(STATUS_Q_RE.search(t))
+
+
 JOKE_Q_RE = re.compile(
     r'анекдот|шутк\w*|пошути|рассмеши|смешн\w*'
     r'|\bjokes?\b|make\s+me\s+laugh|something\s+funny')
