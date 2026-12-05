@@ -31,7 +31,8 @@ for lang in ('ru', 'en'):
     # the mind's switches were once dropped here by the provider-registry change
     for key in ('chat_provider', 'chat_model', 'chat_fallback_provider',
                 'chat_fallback_model', 'sassy', 'chat_think', 'chat_stream',
-                'chat_history_n', 'chat_memory', 'chat_one_thread', 'conversation_mode',
+                'chat_history_n', 'chat_memory', 'chat_one_thread',
+                'chat_commands_voice', 'conversation_mode',
                 'conversation_timeout_s', 'conversation_gap_reset_min',
                 'conversation_history_n', 'nlu', 'intents', 'intents_log_level',
                 'chat_quick'):

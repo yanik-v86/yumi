@@ -857,8 +857,9 @@ badge; type in the chat and Yumi carries it into her next spoken answer. A
 question to her mind through the **Text command** card lands in the journal too
 (badge «command»). The message field understands commands as well: type «lights
 on», «what time is it» or one of your own rules and it runs exactly as if it
-were spoken — «Her line» shows the answer, and a reply said at once is written
-to the journal too. The recent context is shared: **Messages in the mind** and **Messages in an
+were spoken. Your line and its textual answer are both written to the journal,
+whether the skill answers at once or takes a while; by default the command is
+silent (no voice, no bubble). The recent context is shared: **Messages in the mind** and **Messages in an
 active talk** apply to both doors, and a pause longer than **Minutes before a
 talk starts fresh** begins a new talk — old lines stay visible but leave the
 prompt. The memory diary still gets every turn exactly once.
@@ -869,12 +870,18 @@ state shows in the «Hands-free talk» card on the Talk page. Turn it off and th
 voice and the panel go back to two separate threads.
 
 The shared `web-chat.json` keeps the last 100 lines for both doors. The journal
-holds the conversational turns (and `/api/ask`); a command typed into the Talk
-field keeps your line, and a short reply said at once is journaled too, while a
-slow skill fills her live bubble. Local voice skills and one-off answers —
-music, clock, weather, notes, your own intents, jokes — still answer in the
-bubble, not in the journal. The GTK menu **Web panel → Open the Talk page** goes
-straight to `/#/chat`.
+holds the conversational turns and mind answers to `/api/ask`; a skill command
+sent through that card still answers in the bubble and voice only. A command
+typed into the Talk field is journaled too: both your line and its textual answer
+appear in `#/chat` and survive reload, whether the skill answers at once or takes
+a while. By default these chat commands are silent — no voice and no desktop
+bubble. **Settings → Her mind → Voice commands from the Talk field**
+(`chat_commands_voice`, off by default) turns on voice (the usual bubble and
+TTS) for them while still journaling. Local voice skills, GTK ring-menu
+commands, the dashboard and other one-off answers — music, clock, weather,
+notes, your own intents — still answer in the bubble and voice, not in the
+journal. The GTK menu **Web panel → Open the Talk page** goes straight to
+`/#/chat`.
 
 ### Who is talking
 

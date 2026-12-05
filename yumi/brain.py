@@ -45,6 +45,7 @@ ROW_H = 13                  # menu row, interface pixels
 SIT_SEAT = 120              # row of the sit sprite that rests on the box top
 BOX_TOP = 4                 # first row of the box sprite's lid
 MAX_CAPTURED_ANSWER = 4000  # a captured intent answer cannot fill the bubble forever
+CHAT_COMMAND_TTL = 300.0   # a Talk-field command waits this long for a slow answer
 
 
 class Spring:
@@ -284,6 +285,8 @@ class Brain(Extras):
         self.moth = Moth(self)
         self.chat_history = []          # what you asked and what she answered, the last few turns
         self._hear_source = 'voice'     # 'voice' or 'ask': where the next phrase came from
+        self._chat_command = None       # a command typed in the browser Talk field, waiting for its answer
+        self._chat_answer = None        # the marker of the reply method currently running
         self.last_chat_exchange_at = 0.0  # monotonic time of the last voice-chat exchange
         self.conversation = dialogue.Conversation(
             timeout=self.settings.get('conversation_timeout_s', 10))
@@ -417,7 +420,67 @@ class Brain(Extras):
         return self.mode != 'docked' or self.out or self.yoff.x < self.hidden_off() - 2
 
     # ------------------------------------------------------------------ speech & faces
+    def _chat_command_live(self):
+        """the Talk-field command still waiting for its answer, or None"""
+        ctx = getattr(self, '_chat_command', None)
+        if not isinstance(ctx, dict):
+            return None
+        try:
+            age = time.monotonic() - float(ctx.get('at') or 0.0)
+        except (TypeError, ValueError):
+            age = CHAT_COMMAND_TTL + 1.0
+        if age > CHAT_COMMAND_TTL:
+            self._chat_command = None
+            return None
+        return ctx
+
+    def _chat_line_taken(self):
+        """True when this say/say_text belongs to the pending Talk-field command"""
+        ctx = self._chat_command_live()
+        if not ctx:
+            return False
+        if not ctx.get('async'):
+            return True                      # a synchronous command's answer
+        marker = self._chat_answer
+        return bool(marker) and marker in (ctx.get('reply_kinds') or ())
+
+    def chat_reply(self, marker, fn):
+        """run a slow skill's reply method under the Talk-field command's marker"""
+        ctx = self._chat_command_live()
+        if not (isinstance(ctx, dict) and ctx.get('async')
+                and marker in (ctx.get('reply_kinds') or ())):
+            return fn()                      # voice/GTK path: normal bubble + voice
+        prev = self._chat_answer
+        self._chat_answer = marker
+        try:
+            return fn()
+        finally:
+            self._chat_answer = prev
+            if getattr(self, '_chat_command', None) is ctx:
+                self._chat_command = None
+
+    def _chat_command_note(self, ctx, text):
+        """journal one reply for the Talk-field command; True if it was taken"""
+        sink = ctx.get('sink') if isinstance(ctx, dict) else None
+        if not callable(sink):
+            return False
+        try:
+            op = sink(text)
+        except Exception:
+            op = None
+        if op:
+            ctx.setdefault('ops', []).append(op)
+        ctx.setdefault('texts', []).append(text)
+        if ctx.get('async') and not self.thinking:
+            ctx['done'] = True
+            if not ctx.get('done_requested'):
+                ctx['done_requested'] = True
+                self.requests.append(('chat_command_done', ctx))
+        return True
+
     def say(self, event, force=False, **fmt):
+        if not force and self._chat_line_taken():
+            force = True
         line = self.speech.say(event, out=self.visible(), asleep=self.sleeping, force=force, **fmt)
         if not line:
             return False
@@ -434,6 +497,11 @@ class Brain(Extras):
         text = ' '.join(str(text).split())
         if not text:
             return False
+        ctx = self._chat_command_live()
+        if ctx and self._chat_line_taken():
+            self._chat_command_note(ctx, text)
+            if not ctx.get('voice'):
+                return True
         times, typed = reveal_times(text)
         dur = typed + 2.2 + 0.04 * len(text)
         # No mouth movement here: talk_until is set when the WAV actually starts
@@ -1146,6 +1214,7 @@ class Brain(Extras):
                     ('set', 'chat_history_n', t('chat_history_n')),
                     ('set', 'chat_memory', t('chat_memory')),
                     ('set', 'chat_one_thread', t('chat_one_thread')),
+                    ('set', 'chat_commands_voice', t('chat_commands_voice')),
                     ('set', 'conversation_mode', t('conversation_mode')),
                     ('set', 'conversation_timeout_s', t('conversation_timeout_s')),
                     ('set', 'conversation_gap_reset_min', t('conversation_gap_reset_min')),
@@ -1760,6 +1829,12 @@ class Brain(Extras):
             else:
                 self.say('heard_nothing')
             return
+        ctx = getattr(self, '_chat_command', None)
+        if isinstance(ctx, dict):
+            if ctx.get('fresh'):
+                ctx['fresh'] = False
+            elif not ctx.get('async') or ctx.get('done'):
+                self._chat_command = None   # a new phrase means the previous command is over
         # «стоп» overrides everything, even her own voice. drop_name() has taken
         # the head off, but the hear-say spellings still count for a joined shout.
         if stop_command(text, _wake_spellings(self.settings.get('wake_word'))):
@@ -2119,6 +2194,7 @@ class Brain(Extras):
                 'bubble_text': str(action.get('bubble_text') or ''),
                 'run_id': run_id, 'source': source, 'started_at': time.monotonic(),
             }
+            self.thinking = True
             self.requests.append(('run_capture', action['command'],
                                   str(action.get('id') or ''), speak, options,
                                   extra_env, cwd))
@@ -2206,6 +2282,9 @@ class Brain(Extras):
         else:
             _mind_log(f'user intent answer {intent_id}')
         if not voice_on and not bubble_on:
+            if self._chat_command_live():
+                return self.say_text(bubble_line or voice_line, voice=False, bubble=False,
+                                     appear=False)
             return False
         if not bubble_line or not bubble_on:
             # no visible words: a hidden bubble still owns the sound until it starts
@@ -2972,6 +3051,9 @@ class Brain(Extras):
         self.requests.clear()              # nothing queued may keep running past the stop
         self.conversation_close('stop')
         self.requests.append(('stop_all',))
+        ctx = getattr(self, '_chat_command', None)
+        if isinstance(ctx, dict) and ctx.get('async'):
+            self._chat_command = None
         self.say('stop_all')
 
     def music_control(self, cmd):

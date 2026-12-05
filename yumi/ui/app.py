@@ -497,6 +497,11 @@ class App(PanelMixin, SensesMixin, Gtk.Application):
                 self.joke_ask(r[1])
             elif kind == 'note_voice':
                 self.note_voice(r[1])
+            elif kind == 'chat_command_done':
+                ctx = r[1]
+                if (getattr(self.brain, '_chat_command', None) is ctx
+                        and ctx.get('done')):
+                    self.brain._chat_command = None
             elif kind == 'chat_models':
                 self.fetch_chat_models()
             elif kind == 'mics':
@@ -577,8 +582,10 @@ class App(PanelMixin, SensesMixin, Gtk.Application):
         ``extra_env`` is a small, explicit payload (the heard phrase) for rules
         that need the words behind the match; ``cwd`` is the rule's own folder."""
         def finish(output, failed):
-            self.ev(lambda b: b.user_intent_answer(output, intent_id, speak, failed,
-                                                   options))
+            self.ev(lambda b: b.chat_reply(
+                'run_capture',
+                lambda: b.user_intent_answer(output, intent_id, speak, failed,
+                                             options)))
             return False
 
         settings = dict(self.settings)

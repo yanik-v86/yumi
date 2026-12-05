@@ -5,6 +5,21 @@ from pathlib import Path
 
 from yumi import (chat, config, doctor as doctor_mod, ears, engines, facts, files, jobs,
                   llm, memory, models, music, notes, permission, quick_replies, system, tts)
+from yumi.brain import CHAT_COMMAND_TTL
+
+
+ASYNC_COMMANDS = {
+    'weather_ask', 'note_voice', 'joke_ask', 'music_search',
+    'music_who', 'music_like', 'music_resume', 'run_capture',
+}
+
+# a phrase can be claimed without its request kind being visible (a skill that
+# sets `thinking` only): the command kind then names the slow reply
+KIND_REQUESTS = {
+    'joke': {'joke_ask'}, 'weather': {'weather_ask'}, 'note': {'note_voice'},
+    'music': {'music_search', 'music_who', 'music_like', 'music_resume'},
+    'button': {'run_capture'}, 'intent': {'run_capture'},
+}
 
 
 class WebBridge:
@@ -404,9 +419,10 @@ class WebBridge:
         """A typed phrase the local skills or the user's rules claim runs through
         the very same door as a spoken one; kind '' means it belongs to the mind.
 
-        The Talk field asks this first.  The user's line is journaled for the
-        shared transcript, and a reply said at once is journaled too, so both
-        survive a reload; a slower skill fills her live bubble as usual.
+        The Talk field asks this first.  The user's line and every answer are
+        journaled for the shared transcript, so the exchange survives a reload;
+        the answer is not voiced or bubbled unless «chat_commands_voice» is on.
+        A slower skill keeps the command's context until its answer arrives.
         """
         def run():
             b = self.app.brain
@@ -419,13 +435,47 @@ class WebBridge:
                     kind = ''
             if not kind:
                 return {'kind': '', 'queued': False}
-            op = self.app._chat_note_user(text, 'panel')
+            tag = memory.TAG_SASSY if self.app.settings.get('sassy') else None
+            extra = {'tag': tag} if tag else {}
+            op = self.app._chat_note_user(text, 'panel', **extra)
             ops = [op] if op else []
+            user_id = str(((op or {}).get('message') or {}).get('id') or '')
+            # a finished earlier command must not catch this one's answer
+            ctx = getattr(b, '_chat_command', None)
+            if isinstance(ctx, dict):
+                try:
+                    age = time.monotonic() - float(ctx.get('at') or 0.0)
+                except (TypeError, ValueError):
+                    age = CHAT_COMMAND_TTL + 1.0
+                if age > CHAT_COMMAND_TTL or ctx.get('done') or not ctx.get('async'):
+                    ctx = None
+                    b._chat_command = None
             if b.thinking:
                 with self.app.web_chat_lock:
                     rev = self.app.web_chat_rev
                 return {'kind': kind, 'queued': False,
                         'reason': 'she is thinking already', 'ops': ops, 'rev': rev}
+            if isinstance(ctx, dict) and ctx.get('async') and not ctx.get('done'):
+                with self.app.web_chat_lock:
+                    rev = self.app.web_chat_rev
+                return {'kind': kind, 'queued': False,
+                        'reason': 'a command is still running', 'ops': ops, 'rev': rev}
+            ctx = {
+                'reply_to': user_id,
+                'voice': bool(self.app.settings.get('chat_commands_voice', False)),
+                'tag': tag,
+                'ops': [],
+                'texts': [],
+                'async': False,
+                'done': False,
+                'reply_kinds': set(),
+                'fresh': True,
+                'at': time.monotonic(),
+                'sink': lambda text: self.app._chat_note_assistant(
+                    text, 'panel', reply_to=user_id, **extra),
+            }
+            b._chat_command = ctx
+            reqs_before = len(getattr(b, 'requests', []) or [])
             before = int(getattr(b, 'bubble_n', 0) or 0)
             b._hear_source = 'ask'          # a typed phrase, like /api/ask
             try:
@@ -436,21 +486,57 @@ class WebBridge:
                     b.heard_text(text, wake=True)
                 else:
                     b.wake_up(text)
+            except Exception:
+                if getattr(b, '_chat_command', None) is ctx:
+                    b._chat_command = None
+                raise
             finally:
+                ctx['fresh'] = False
                 b._hear_source = 'voice'
+            reqs = getattr(b, 'requests', []) or []
+            new = reqs[reqs_before:] if len(reqs) >= reqs_before else list(reqs)
+            kinds = {r[0] for r in new if isinstance(r, (tuple, list)) and r
+                     and isinstance(r[0], str)}
+            if 'chat_ask' in kinds:
+                # the phrase belonged to the mind after all: chat_ask journals
+                # that turn itself, so the sink must not capture its answer too
+                if getattr(b, '_chat_command', None) is ctx:
+                    b._chat_command = None
+                try:
+                    gone = self.app._web_chat_remove(user_id)
+                    ops.extend(gone.get('ops') or [])
+                except Exception:
+                    pass
+                pending = False
+            else:
+                pending = (bool(getattr(b, 'thinking', False))
+                           or bool(kinds & ASYNC_COMMANDS))
+            if pending:
+                ctx['async'] = True
+                ctx['done'] = False   # the final line has not arrived yet
+                ctx['done_requested'] = False   # the final async line will queue a fresh cleanup
+                ctx['reply_kinds'] = set(kinds & ASYNC_COMMANDS)
+                if not ctx['reply_kinds']:
+                    ctx['reply_kinds'] = set(KIND_REQUESTS.get(kind, ()))
             reply = ''
             try:
-                bubble = b.bubble or {}
-                # no echo of the typed line: the first new bubble is her
-                # answer said at once.  A slow skill fills the live card later.
-                if int(bubble.get('id') or 0) > before:
-                    reply = str(bubble.get('text') or '').strip()
+                if ctx['texts']:
+                    reply = str(ctx['texts'][-1] or '').strip()
+                else:
+                    bubble = b.bubble or {}
+                    # no echo of the typed line: the first new bubble is her
+                    # answer said at once.  A slow skill fills the live card later.
+                    if int(bubble.get('id') or 0) > before:
+                        reply = str(bubble.get('text') or '').strip()
+                        if reply:
+                            aop = ctx['sink'](reply)
+                            if aop:
+                                ops.append(aop)
             except Exception:
                 reply = ''
-            if reply:
-                aop = self.app._chat_note_assistant(reply, 'panel')
-                if aop:
-                    ops.append(aop)
+            if not pending and getattr(b, '_chat_command', None) is ctx:
+                b._chat_command = None
+            ops.extend(ctx['ops'])
             with self.app.web_chat_lock:
                 rev = self.app.web_chat_rev
             return {'kind': kind, 'queued': True, 'reply': reply,

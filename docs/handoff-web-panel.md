@@ -190,7 +190,7 @@ ctx.navigate(id)
 | GET | `/api/file/preview?path=…` | превью изображения |
 | GET/POST | `/api/timer` | состояние / `{action, seconds}` |
 | POST | `/api/ask` | короткий вопрос уму |
-| POST | `/api/chat/command` | `{text}` → `{kind, queued, reply, ops, rev}`; местный навык или своё правило выполняется как голосом, `kind:""` — фраза уму |
+| POST | `/api/chat/command` | `{text}` → `{kind, queued, reply, ops, rev}`; местный навык или своё правило выполняется как голосом, строка и текстовый ответ пишутся в журнал «Разговора»; по умолчанию без голоса и баблы (`chat_commands_voice` включает озвучку); `kind:""` — фраза уму |
 | GET | `/api/chat/history` | `{ok, messages, rev}` — старый массив `messages` сохранён, добавилась ревизия |
 | POST | `/api/chat` | `{text}` → `{reply, history, rev, ops}`; insert-опубликуется и в SSE, и в ответе |
 | GET | `/api/chat/ops?since=<rev>` | журнал операций после ревизии, для догоняющей вкладки |
@@ -302,7 +302,9 @@ API-вызова или SSE-события для диалога нет: пан�
 С `chat_one_thread` (включён по умолчанию) этот же журнал — общая нить голоса и
 панели: сообщения несут `source` (`panel` | `voice` | `ask`), голосовые ходы
 подписываются `speaker_label`, а недавний контекст для обеих дверей собирает
-`conversation.transcript(...)`. Подробности — `docs/handoff-chat-voice-thread.md`.
+`conversation.transcript(...)`. Команды из поля «Разговора» тоже пишутся в этот
+журнал; настройка `chat_commands_voice` (по умолчанию выключена) включает для них
+голос и баблу. Подробности — `docs/handoff-chat-voice-thread.md`.
 Состояние нити лежит в `runtime.chat = {one_thread, messages, source, failed}`.
 
 `WebBridge` (см. `yumi/ui/bridge.py`) — контракт между HTTP и приложением:

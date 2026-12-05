@@ -129,6 +129,8 @@ DEFAULT_SETTINGS = {
     'chat_one_thread': True,  # the voice and the browser chat share one transcript:
                               # spoken lines show in the Talk page and both sides
                               # carry the same recent context
+    'chat_commands_voice': False,  # a command typed in the Talk field answers in
+                              # the transcript; this switch also voices it
     'conversation_mode': False,   # after a chat answer she keeps listening for the
                               # next phrase without repeating the wake word;
                               # silence closes the dialogue (off by default)
@@ -523,6 +525,7 @@ UI = {
         'sassy': 'Sassy 18+',
         'chat_history_n': 'Messages in mind', 'chat_memory': 'Recall older talks',
         'chat_one_thread': 'One thread: voice and chat',
+        'chat_commands_voice': 'Voice commands from the Talk field',
         'conversation_mode': 'Keep talking without the name',
         'conversation_timeout_s': 'Seconds before she stops listening',
         'conversation_gap_reset_min': 'Minutes before a talk starts fresh',
@@ -653,6 +656,7 @@ UI = {
         'sassy': 'Дерзкая 18+',
         'chat_history_n': 'Сообщений в памяти', 'chat_memory': 'Помнить разговоры',
         'chat_one_thread': 'Одна нить: голос и чат',
+        'chat_commands_voice': 'Озвучивать команды из «Разговора»',
         'conversation_mode': 'Продолжать без повтора имени',
         'conversation_timeout_s': 'Секунд тишины до конца диалога',
         'conversation_gap_reset_min': 'Минут до нового разговора',

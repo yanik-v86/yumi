@@ -1060,7 +1060,8 @@ class SensesMixin:
         def work():
             lang = self.settings.get('speech_lang', 'en')
             reply = chat.weather_report(ask.get('where', ''), lang, ask.get('when', 'today'))
-            GLib.idle_add(lambda: self.ev(lambda b: b.said_weather(reply)) and False)
+            GLib.idle_add(lambda: self.ev(lambda b: b.chat_reply(
+                'weather_ask', lambda: b.said_weather(reply))) and False)
         threading.Thread(target=work, daemon=True).start()
 
     def music_who(self):
@@ -1068,14 +1069,16 @@ class SensesMixin:
         (playerctl and mpc take a moment), the names go back into her bubble"""
         def work():
             playing = music.now_playing()
-            GLib.idle_add(lambda: self.ev(lambda b: b.said_now_playing(playing)) and False)
+            GLib.idle_add(lambda: self.ev(lambda b: b.chat_reply(
+                'music_who', lambda: b.said_now_playing(playing))) and False)
         threading.Thread(target=work, daemon=True).start()
 
     def music_like(self):
         """«лайк»: the current track is marked as favorite away from her main thread"""
         def work():
             report = music.like_playing(self.settings)
-            GLib.idle_add(lambda: self.ev(lambda b: b.said_music_liked(report)) and False)
+            GLib.idle_add(lambda: self.ev(lambda b: b.chat_reply(
+                'music_like', lambda: b.said_music_liked(report))) and False)
         threading.Thread(target=work, daemon=True).start()
 
     def music_search(self, payload):
@@ -1086,7 +1089,8 @@ class SensesMixin:
             music.apply_settings(self.settings)
             report = music.play_query(payload.get('kind', 'song'),
                                       payload.get('query', ''), self.settings)
-            GLib.idle_add(lambda: self.ev(lambda b: b.said_music_found(report)) and False)
+            GLib.idle_add(lambda: self.ev(lambda b: b.chat_reply(
+                'music_search', lambda: b.said_music_found(report))) and False)
         threading.Thread(target=work, daemon=True).start()
 
     def music_resume(self):
@@ -1100,7 +1104,8 @@ class SensesMixin:
                 ok = bool(music.music_control('resume')) and music.audible_now()
             except Exception:
                 ok = False
-            GLib.idle_add(lambda: self.ev(lambda b: b.said_music_resumed(ok)) and False)
+            GLib.idle_add(lambda: self.ev(lambda b: b.chat_reply(
+                'music_resume', lambda: b.said_music_resumed(ok))) and False)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1132,7 +1137,8 @@ class SensesMixin:
                 streak = 1
             tired = sassy and streak >= chat.JOKE_TIRED_AFTER
             reply = chat.joke_tired(s, lang, streak) if tired else chat.joke(s, lang)
-            GLib.idle_add(lambda: self.ev(lambda b: b.joked(reply, tired)) and False)
+            GLib.idle_add(lambda: self.ev(lambda b: b.chat_reply(
+                'joke_ask', lambda: b.joked(reply, tired))) and False)
             # the request and the joke go into the diary tagged, with their
             # vectors (the jokes are written even when the resting chats are
             # not: the run is counted from them, and the mode's lines must be
@@ -1161,7 +1167,8 @@ class SensesMixin:
                     note = notes.add(text, self.settings, source='voice')
                     if self.web:
                         self.web.publish('notes', {'action': 'add', 'note': note})
-                    GLib.idle_add(lambda: self.ev(lambda b: b.note_saved(note)) and False)
+                    GLib.idle_add(lambda: self.ev(lambda b: b.chat_reply(
+                        'note_voice', lambda: b.note_saved(note))) and False)
                     return
                 if action == 'last':
                     items = notes.recent(1)
@@ -1179,9 +1186,11 @@ class SensesMixin:
                 else:
                     items = notes.search(query, self.settings, limit=5)
                 payload = {'action': action, 'items': items, 'query': query}
-                GLib.idle_add(lambda: self.ev(lambda b: b.note_found(payload)) and False)
+                GLib.idle_add(lambda: self.ev(lambda b: b.chat_reply(
+                    'note_voice', lambda: b.note_found(payload))) and False)
             except Exception:
-                GLib.idle_add(lambda: self.ev(lambda b: b.note_failed()) and False)
+                GLib.idle_add(lambda: self.ev(lambda b: b.chat_reply(
+                    'note_voice', lambda: b.note_failed())) and False)
         threading.Thread(target=work, daemon=True).start()
 
     def fetch_chat_models(self):
