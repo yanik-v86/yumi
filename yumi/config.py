@@ -211,6 +211,11 @@ DEFAULT_SETTINGS = {
                               # false = the old reading only after the silence ended
     'stt_selfmute': True,     # the ears close while she speaks, so she never hears
                               # herself; works with the plain mic too (no canceller)
+    'stt_stream': True,       # show the words while the phrase is still being spoken
+                              # (partial readings), not only after the silence ends
+    'stt_stream_engine': 'auto',  # who reads the partials: auto follows stt_engine;
+                              # nemotron streams, gigaam re-decodes snapshots, vosk drafts
+    'stt_partial_interval_ms': 300,  # how often a partial reading is refreshed (100..1000)
     'speaker_verify': False,  # recognise voices: a known voice may continue the
                               # dialogue without the wake word, strangers stay out
     'speaker_threshold': 0.65,  # cosine line for a known voice (0..1)
@@ -542,6 +547,13 @@ UI = {
         'tap_ears': 'Write everything it hears (/tmp/yumi)',
         'stt_echo': 'Echo canceller (she never hears herself)',
         'stt_early_read': 'Read the phrase on the fly',
+        'stt_stream': 'Show words while you speak',
+        'stt_stream_engine': 'Partial reader',
+        'stt_partial_interval_ms': 'Partial refresh (ms)',
+        'se_auto': 'auto (follow the phrase ear)',
+        'se_nemotron': 'Nemotron (true streaming)',
+        'se_gigaam': 'GigaAM-v4 (snapshots, Russian)',
+        'se_vosk': 'vosk (cheap draft)',
         'phrase_tail_ms': 'Quiet before the phrase ends (ms)',
         'speaker_verify': 'Recognise voices in a talk',
         'speaker_threshold': 'Voice match line',
@@ -667,6 +679,13 @@ UI = {
         'tap_ears': 'Записывать всё услышанное (/tmp/yumi)',
         'stt_echo': 'Подавление эха (не слышит себя)',
         'stt_early_read': 'Читать фразу на ходу',
+        'stt_stream': 'Показывать слова, пока говоришь',
+        'stt_stream_engine': 'Чтец промежуточных слов',
+        'stt_partial_interval_ms': 'Обновление промежуточных (мс)',
+        'se_auto': 'авто (как ухо фраз)',
+        'se_nemotron': 'Nemotron (настоящий поток)',
+        'se_gigaam': 'GigaAM-v4 (снимки, русский)',
+        'se_vosk': 'vosk (быстрый черновик)',
         'phrase_tail_ms': 'Тишина до конца фразы (мс)',
         'speaker_verify': 'Различать голоса в разговоре',
         'speaker_threshold': 'Порог совпадения голоса',

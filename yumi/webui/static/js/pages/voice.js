@@ -91,6 +91,16 @@ export function render(view, ctx) {
 
   const live = el('div', { class: 'card' },
     el('h3', { text: say('Прямо сейчас', 'Right now') }));
+  // the live speech partial: the words she is hearing right now
+  const liveHearing = el('div', { class: 'hearing-line', text: '' });
+  let hearingData = ctx.status?.runtime?.hearing || {};
+  function drawHearing(data) {
+    hearingData = data || {};
+    const text = String(hearingData.text || '').trim();
+    liveHearing.textContent = text ? `${say('Слышу', 'Hearing')}: ${text}` : '';
+    liveHearing.classList.toggle('final', Boolean(text && hearingData.final));
+  }
+  drawHearing(hearingData);
 
   view.append(el('div', { class: 'grid two' }, testCard, live));
 
@@ -572,6 +582,8 @@ export function render(view, ctx) {
     }
     live.replaceChildren(el('h3', { text: say('Прямо сейчас', 'Right now') }));
     live.append(el('div', { class: 'stack' }, ...liveText));
+    live.append(liveHearing);
+    drawHearing(hearingData);
     live.append(el('div', { class: 'card-hint', style: { marginTop: '10px' },
       text: say('микрофон, которым она слушает:', 'the microphone she hears with:') }));
     const list = el('div', { class: 'stack', style: { marginTop: '4px' } });
@@ -655,10 +667,11 @@ export function render(view, ctx) {
     drawLive();
     drawAll();
   });
+  const offHearing = ctx.onEvent('hearing', drawHearing);
   status = ctx.status || status;
   drawLive();
   drawAll(true);
   if (!(status.runtime?.mics || []).length) refreshMics();
 
-  return () => { offStatus(); };
+  return () => { offStatus(); offHearing(); };
 }

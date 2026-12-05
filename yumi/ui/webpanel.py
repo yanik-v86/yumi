@@ -32,6 +32,8 @@ def _as_float(value, default):
 class PanelMixin:
     """Lifecycle of the HTTP panel plus the snapshot/settings/config calls behind it."""
 
+    _web_hearing = None             # the last (gen, text, final, engine, source) published
+
     # ------------------------------------------------------------------ browser panel
     def load_web_chat(self):
         """the panel's own conversation, so a browser reload does not lose the talk.
@@ -375,12 +377,20 @@ class PanelMixin:
         if not listening:
             return
         b = self.brain
-        text = str((b.bubble or {}).get('text') or '')
+        bubble = b.bubble or {}
+        # a "hearing" bubble is GTK-only: it holds the user's words, never her reply
+        text = '' if bubble.get('kind') == 'hearing' else str(bubble.get('text') or '')
         if text != self._web_bubble:
             self._web_bubble = text
             web.publish('bubble', {'text': text,
-                                   'kind': (b.bubble or {}).get('kind'),
-                                   'until': (b.bubble or {}).get('until')})
+                                   'kind': bubble.get('kind'),
+                                   'until': bubble.get('until')})
+        hearing = dict(getattr(b, 'hearing', {}) or {})
+        key = (hearing.get('gen'), hearing.get('text'), bool(hearing.get('final')),
+               hearing.get('engine'), hearing.get('source'))
+        if key != getattr(self, '_web_hearing', None):
+            self._web_hearing = key
+            web.publish('hearing', hearing)
         try:
             lines = intent_log.line_count()
         except Exception:
@@ -447,6 +457,10 @@ class PanelMixin:
         b._speaker_current = None
         b._speaker_last_event = ''
         return self._web_speaker_snapshot()
+
+    def _web_hearing_snapshot(self):
+        """the live speech partial: text, final, engine and source only"""
+        return {'ok': True, **dict(getattr(self.brain, 'hearing', {}) or {})}
 
     def _web_clock_snapshot(self):
         """Read-only status of the internal clock; never includes job payloads."""
@@ -523,7 +537,9 @@ class PanelMixin:
                 'pinned': bool(s.get('pinned')), 'thinking': bool(b.thinking),
                 'listening': bool(b.listening), 'busy': bool(b.busy),
                 'progress': b.progress,
-                'bubble': (b.bubble or {}).get('text') or '',
+                'bubble': ('' if (b.bubble or {}).get('kind') == 'hearing'
+                           else (b.bubble or {}).get('text') or ''),
+                'hearing': dict(getattr(b, 'hearing', {}) or {}),
                 'face': b.face,
                 'timer': timer,
                 'clock': self._web_clock_snapshot(),

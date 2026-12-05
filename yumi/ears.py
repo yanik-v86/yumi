@@ -212,11 +212,97 @@ def mics():
     return data.get('mics') if isinstance(data.get('mics'), list) else []
 
 
-def listen(lang='ru', secs=7, size='small', mic=None, engine=None, beam=5, join=False):
+def hearing(port=None):
+    """the words the ears are reading right now: the daemon's /hearing snapshot
+    {'ok', 'gen', 'text', 'final', 'engine', 'source', 'at'}, or None when the
+    daemon is away or the answer is unreadable.  ``port`` skips the state ping
+    for a caller that already has the running daemon's info."""
+    if port is None:
+        info = _ensure()
+        if not info:
+            return None
+        port = info.get('port')
+    if not port:
+        return None
+    try:
+        with urllib.request.urlopen(f'http://127.0.0.1:{port}/hearing', timeout=1.5) as r:
+            data = json.loads(r.read().decode())
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _start_watch(info, on_partial):
+    """a daemon thread that feeds the streamed partials while /listen or /wake blocks.
+
+    Returns ``(stop_event, thread)``; the loop ends within one /hearing timeout
+    after the event is set.  Partials are a display: a gone daemon, a broken
+    answer or a callback that raises is swallowed, and the authoritative text
+    still comes from the blocking call's own answer.
+    """
+    stop = threading.Event()
+    if not info or not on_partial:
+        return stop, None
+    port = info.get('port')
+
+    def watch():
+        last = None
+        while not stop.wait(0.12):      # ~8 polls a second: no partial slips by
+            try:
+                snap = hearing(port)
+            except Exception:           # noqa: BLE001 - the ears are away, not a crash
+                snap = None
+            if snap is None or stop.is_set():
+                continue
+            key = (snap.get('gen'), str(snap.get('text') or ''),
+                   bool(snap.get('final')))
+            if key == last:
+                continue
+            last = key
+            thread.last_gen = snap.get('gen')   # the final callback keeps the same gen
+            try:
+                on_partial(snap)
+            except Exception:           # noqa: BLE001 - a display must not kill the ear
+                pass
+
+    thread = threading.Thread(target=watch, daemon=True)
+    thread.last_gen = None
+    thread.start()
+    return stop, thread
+
+
+def _stop_watch(watch, timeout=2.0):
+    """end the poller and wait a bounded moment for its in-flight /hearing."""
+    if not watch:
+        return
+    stop, thread = watch
+    stop.set()
+    if thread is not None and thread.is_alive():
+        thread.join(timeout)
+
+
+def _finish_watch(watch, on_partial, text, data, engine):
+    """one last partial with the authoritative text the blocking call returned."""
+    if not on_partial:
+        return
+    gen = getattr(watch[1], 'last_gen', None) if watch else None
+    if gen is None and isinstance(data, dict):
+        gen = data.get('gen')
+    try:
+        on_partial({'gen': 0 if gen is None else gen, 'text': str(text or ''),
+                    'final': True, 'engine': engine or '', 'source': ''})
+    except Exception:                   # noqa: BLE001 - display only
+        pass
+
+
+def listen(lang='ru', secs=7, size='small', mic=None, engine=None, beam=5, join=False,
+           on_partial=None, partial_ms=300):
     """hear one phrase: {'text': the words whisper read, 'vosk': the words vosk read,
     'speaker': optional {status,id,score,quality,ms,joined_id}} ('' for silence, None
     when the ears are not set up). ``join=1`` lets an addressed newcomer enroll.
-    An older daemon simply has no speaker field, which is fine."""
+    An older daemon simply has no speaker field, which is fine.  ``on_partial``
+    gets streamed /hearing snapshots (and one final one with the real text);
+    ``partial_ms`` is the cadence the daemon was asked to produce them at."""
     info = _ensure()
     if not info:
         return None
@@ -228,23 +314,28 @@ def listen(lang='ru', secs=7, size='small', mic=None, engine=None, beam=5, join=
     if join:
         q['join'] = 1
     url = f"http://127.0.0.1:{info['port']}/listen?" + urllib.parse.urlencode(q)
+    watch = _start_watch(info, on_partial)
     try:
-        # the first listen may download the model (~45 MB), hence the generous timeout
-        with urllib.request.urlopen(url, timeout=max(300, secs + 10)) as r:
-            data = json.loads(r.read().decode())
-    except (urllib.error.URLError, OSError, ValueError):
-        return None
+        try:
+            # the first listen may download the model (~45 MB), hence the generous timeout
+            with urllib.request.urlopen(url, timeout=max(300, secs + 10)) as r:
+                data = json.loads(r.read().decode())
+        except (urllib.error.URLError, OSError, ValueError):
+            return None
+    finally:
+        _stop_watch(watch)
     if 'error' in data:
         return None
     out = {'text': str(data.get('text') or ''), 'vosk': str(data.get('vosk') or '')}
     if isinstance(data.get('speaker'), dict):
         out['speaker'] = data['speaker']
+    _finish_watch(watch, on_partial, out['text'], data, engine)
     return out
 
 
 def wake(lang='ru', word='юми', secs=20, size='small', mic=None,
          sensitivity='normal', confirm=True, model_size=None, judge_log=False, engine=None,
-         oww_ear=None, hints=None, beam=5):
+         oww_ear=None, hints=None, beam=5, on_partial=None, partial_ms=300):
     """wait for the wake word (say «Юми» and she is all ears): a dict
     {'woke': bool, 'text': what came after the word, '' when it was said alone,
      'alt': what the stop ear read around the name — the other reading,
@@ -254,7 +345,8 @@ def wake(lang='ru', word='юми', secs=20, size='small', mic=None,
      'verdict': {'matched', 'reason', 'fallback'}},
     or None when the ears cannot work at all. A manual listen takes the mic over.
     hints are the user's own phrases/keywords from actions.json: the fallback
-    router uses them to know a custom button's wish."""
+    router uses them to know a custom button's wish.  ``on_partial``/``partial_ms``
+    work as in listen(): streamed snapshots while this long window is open."""
     info = _ensure()
     if not info:
         return None
@@ -273,11 +365,15 @@ def wake(lang='ru', word='юми', secs=20, size='small', mic=None,
         q['hints'] = json.dumps([str(h) for h in hints if str(h).strip()][:64],
                                 ensure_ascii=False)
     url = f"http://127.0.0.1:{info['port']}/wake?" + urllib.parse.urlencode(q)
+    watch = _start_watch(info, on_partial)
     try:
-        with urllib.request.urlopen(url, timeout=max(300, secs + 10)) as r:
-            data = json.loads(r.read().decode())
-    except (urllib.error.URLError, OSError, ValueError):
-        return None
+        try:
+            with urllib.request.urlopen(url, timeout=max(300, secs + 10)) as r:
+                data = json.loads(r.read().decode())
+        except (urllib.error.URLError, OSError, ValueError):
+            return None
+    finally:
+        _stop_watch(watch)
     verdict = data.get('verdict') if isinstance(data.get('verdict'), dict) else None
     if verdict is None:                 # an older daemon: build a small verdict here
         verdict = {
@@ -294,6 +390,7 @@ def wake(lang='ru', word='юми', secs=20, size='small', mic=None,
            'verdict': verdict}
     if isinstance(data.get('speaker'), dict):
         out['speaker'] = data['speaker']
+    _finish_watch(watch, on_partial, out['text'], data, engine)
     return out
 
 

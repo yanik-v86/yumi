@@ -19,6 +19,8 @@ export function render(view, ctx) {
 
   // ---------------------------------------------------------------- hero
   const bubble = el('div', { class: 'bubble', text: '…' });
+  // the live speech partial: her bubble keeps only her own reply
+  const hearingLine = el('div', { class: 'hearing-line', text: '' });
   const stateLine = el('div', { class: 'state-line', text: lang() === 'ru' ? 'подключаюсь…' : 'connecting…' });
   const voiceLine = el('div', { class: 'state-line', text: '' });
   const heroFace = el('div', { class: 'hero-art' }, el('img', { src: '/art/icon', alt: '', width: 128, height: 128 }));
@@ -28,7 +30,8 @@ export function render(view, ctx) {
       el('h1', { text: lang() === 'ru' ? 'Юми' : 'Yumi' }),
       stateLine,
       voiceLine,
-      bubble));
+      bubble,
+      hearingLine));
   view.append(hero);
 
   // ---------------------------------------------------------------- stats
@@ -378,6 +381,14 @@ export function render(view, ctx) {
     );
   }
 
+  function drawHearing(data) {
+    const text = String(data?.text || '').trim();
+    hearingLine.textContent = text
+      ? `${lang() === 'ru' ? 'Слышу' : 'Hearing'}: ${text}`
+      : '';
+    hearingLine.classList.toggle('final', Boolean(text && data?.final));
+  }
+
   function draw(s) {
     status = s || status;
     const runtime = status.runtime || {};
@@ -394,6 +405,7 @@ export function render(view, ctx) {
     else bubble.textContent = settings.sassy
       ? (lang() === 'ru' ? 'Тишина. Подозрительно.' : 'Quiet. Suspicious.')
       : (lang() === 'ru' ? 'Я здесь. Скажи что-нибудь или заведи таймер.' : 'I am here. Say something or set a timer.');
+    drawHearing(runtime.hearing);
 
     const mode = runtime.mode === 'air' ? (lang() === 'ru' ? 'в воздухе' : 'in the air')
       : (lang() === 'ru' ? 'у края экрана' : 'at the edge');
@@ -463,12 +475,14 @@ export function render(view, ctx) {
 
   draw(ctx.status);
   const offStatus = ctx.onStatus(draw);
+  const offHearing = ctx.onEvent('hearing', drawHearing);
   const offFiles = ctx.onEvent('files', loadFiles);
   loadFiles();
   const tick = window.setInterval(drawTimer, 500);
 
   return () => {
     offStatus();
+    offHearing();
     offFiles();
     window.clearInterval(tick);
   };

@@ -435,6 +435,7 @@ def _make_handler(panel):
                 ('GET', '/api/voice/engines'): self._voice_engines,
                 ('GET', '/api/voice/mics'): self._voice_mics,
                 ('GET', '/api/voice/state'): self._voice_state_get,
+                ('GET', '/api/voice/hearing'): self._voice_hearing,
                 ('POST', '/api/voice/pause'): self._voice_pause,
                 ('POST', '/api/voice/resume'): self._voice_resume,
                 ('POST', '/api/voice/release'): self._voice_release,
@@ -1226,6 +1227,9 @@ def _make_handler(panel):
 
         def _voice_state_get(self, _q):
             return self._json(200, {'ok': True, 'state': panel.bridge.voice_state()})
+
+        def _voice_hearing(self, _q):
+            return self._json(200, panel.bridge.hearing())
 
         def _voice_pause(self, _q):
             result = panel.bridge.voice_pause()

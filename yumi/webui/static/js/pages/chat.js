@@ -31,7 +31,9 @@ export function render(view, ctx) {
   });
   const send = el('button', { class: 'btn btn-primary', type: 'submit', text: lang() === 'ru' ? 'Сказать' : 'Send' });
   const form = el('form', { class: 'chat-form' }, input, send);
-  const chat = el('div', { class: 'chat pixel-frame' }, log, form);
+  // the live speech partial: it is the user's words, never her reply
+  const hearing = el('div', { class: 'hearing-line', text: '' });
+  const chat = el('div', { class: 'chat pixel-frame' }, log, hearing, form);
 
   const bubble = el('div', { class: 'bubble', text: lang() === 'ru' ? '…' : '…' });
   const liveCard = el('div', { class: 'card' },
@@ -53,6 +55,14 @@ export function render(view, ctx) {
     el('p', { class: 'card-hint', style: { marginTop: '12px' }, text: lang() === 'ru'
       ? 'Тумблер и параметры — в «Настройках → Диалог без имени». Пауза или «стоп» закроют диалог.'
       : 'The switch and all parameters live in “Settings → Hands-free talk”. A pause or “stop” closes the talk.' }));
+
+  function drawHearing(data) {
+    const text = String(data?.text || '').trim();
+    hearing.textContent = text
+      ? `${lang() === 'ru' ? 'Слышу' : 'Hearing'}: ${text}`
+      : '';
+    hearing.classList.toggle('final', Boolean(text && data?.final));
+  }
 
   function drawConv() {
     const rt = ctx.status?.runtime || {};
@@ -490,6 +500,7 @@ export function render(view, ctx) {
   const offBubble = ctx.onEvent('bubble', (payload) => {
     bubble.textContent = payload?.text || (lang() === 'ru' ? 'молчит' : 'quiet');
   });
+  const offHearing = ctx.onEvent('hearing', drawHearing);
   const offChat = ctx.onEvent('chat', (payload) => {
     // another tab, or this very answer: apply the journal, never draw twice
     applyOps(payload?.ops, payload?.rev);
@@ -497,6 +508,7 @@ export function render(view, ctx) {
 
   const current = ctx.status?.runtime?.bubble;
   if (current) bubble.textContent = current;
+  drawHearing(ctx.status?.runtime?.hearing);
   const offStatus = ctx.onStatus(drawConv);
   drawConv();
   loadHistory();
@@ -504,6 +516,7 @@ export function render(view, ctx) {
 
   return () => {
     offBubble();
+    offHearing();
     offChat();
     offStatus();
   };

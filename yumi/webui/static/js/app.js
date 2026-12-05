@@ -725,6 +725,12 @@ function startLive() {
       refreshStatus();
       return;
     }
+    if (name === 'hearing') {
+      const data = payload?.data || {};
+      if (state.status?.runtime) state.status.runtime.hearing = data;
+      emitEvent('hearing', data);
+      return;
+    }
     if (name === 'bubble') {
       emitEvent('bubble', payload?.data || {});
       return;

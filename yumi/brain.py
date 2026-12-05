@@ -254,6 +254,8 @@ class Brain(Extras):
         self.info = {}                  # card -> file size, read once per opening
         self.menu = None                # dict(kind, rows, x, y, w, h, data)
         self.bubble = None              # dict(text, until, face, x, y, w, h)
+        self.hearing = {'text': '', 'final': True, 'engine': '', 'source': ''}
+        self.hearing_at = 0.0           # when the ears last gave a partial phrase
         self.face = None
         self.face_until = 0.0
         self.talk_until = 0.0
@@ -460,6 +462,46 @@ class Brain(Extras):
             self.pop(True, temporary=True)
         return True
 
+    def hearing_partial(self, text, final=False, engine='', source=''):
+        """the ears are still hearing the phrase: show the half-made words in her
+        bubble.  It is a 'hearing' bubble, never her own reply: typing a reply or
+        waiting for the mind leaves the current bubble alone, and a normal reply
+        simply replaces it.  `final` marks the same phrase done — the partial
+        bubble stays a moment to be read, then expires by itself."""
+        text = ' '.join(str(text or '').split())
+        self.hearing = {'text': text, 'final': bool(final),
+                        'engine': str(engine or ''), 'source': str(source or '')}
+        self.hearing_at = self.now
+        cur = self.bubble
+        if final:
+            if cur and cur.get('kind') == 'hearing':
+                if text:
+                    cur['until'] = self.now + 2.0
+                else:
+                    self.bubble = None
+            return True
+        if not text:
+            return False
+        if self.chat_streaming or self.thinking or self.now < self.talk_until:
+            return False                # she is answering: do not steal her own words
+        self.bubble_n += 1
+        self.bubble = {'text': text, 'until': self.now + 8.0, 'start': self.now,
+                       'times': [], 'id': self.bubble_n, 'kind': 'hearing'}
+        if self.mode == 'docked' and not self.out and not self.sleeping:
+            try:
+                self.pop(True, temporary=True)
+            except Exception:
+                pass
+        return True
+
+    def hearing_clear(self, keep_text=False):
+        """the phrase was handed over: drop the partial bubble.  `keep_text` leaves
+        the panel's last words alone, so the browser still shows what was heard."""
+        if self.bubble and self.bubble.get('kind') == 'hearing':
+            self.bubble = None
+        if not keep_text:
+            self.hearing = {'text': '', 'final': True, 'engine': '', 'source': ''}
+
     def reveal_answer(self, bid, secs=0.0):
         """this bubble's first sound is ready: she comes out with the words, and her
         mouth moves exactly as long as the sound lasts.  Called from the GTK thread
@@ -576,6 +618,9 @@ class Brain(Extras):
                 'stt_mic': [None] + [m['name'] for m in self.mics],
                 'stt_echo': [True, False],
                 'stt_early_read': [True, False],
+                'stt_stream': [True, False],
+                'stt_stream_engine': ['auto', 'nemotron', 'gigaam', 'vosk'],
+                'stt_partial_interval_ms': [200, 300, 400, 600],
                 'phrase_tail_ms': [500, 600, 800, 1200],
                 'wake_sensitivity': ['normal', 'strict'],
                 'wake_confirm': [True, False],
@@ -632,6 +677,12 @@ class Brain(Extras):
             return t('on') if val else t('off')
         if arg == 'stt_early_read':
             return t('on') if val else t('off')
+        if arg == 'stt_stream':
+            return t('on') if val else t('off')
+        if arg == 'stt_stream_engine':
+            return t('se_' + str(val)) if f'se_{val}' in UI['en'] else str(val)
+        if arg == 'stt_partial_interval_ms':
+            return f'{val} {t("ms")}' if val is not None else t('n_a')
         if arg == 'phrase_tail_ms':
             return f'{val} {t("ms")}' if val is not None else t('n_a')
         if arg == 'wake_sensitivity':
@@ -1053,11 +1104,15 @@ class Brain(Extras):
                 rows.append(('set', 'stt_size', t('stt_size')))
             rows += [('set', 'stt_mic', t('stt_mic')), ('set', 'stt_echo', t('stt_echo')),
                     ('set', 'stt_early_read', t('stt_early_read')),
+                    ('set', 'stt_stream', t('stt_stream')),
                     ('set', 'phrase_tail_ms', t('phrase_tail_ms')),
                     ('set', 'tap_ears', t('tap_ears')), ('set', 'wake_sensitivity', t('wake_sensitivity')),
                     ('set', 'wake_confirm', t('wake_confirm')), ('set', 'wake_ear', t('wake_ear')),
                     ('set', 'wake_model_size', t('wake_model_size')),
                     ('set', 'wake_judge_log', t('wake_judge_log'))]
+            if self.settings.get('stt_stream'):
+                rows += [('set', 'stt_stream_engine', t('stt_stream_engine')),
+                         ('set', 'stt_partial_interval_ms', t('stt_partial_interval_ms'))]
             rows.append(('acquaintance', None, t('acquaintance')))
             if self.settings.get('speaker_verify'):
                 rows += [('set', 'speaker_threshold', t('speaker_threshold')),
@@ -1638,6 +1693,7 @@ class Brain(Extras):
     def heard(self, text, alt=None, followup=False):
         """the microphone gave its best: text is the phrase, '' for silence, None for no
         ears; alt is what vosk read while whisper read the tape — two ears, one phrase"""
+        self.hearing_clear(keep_text=True)
         if not self.listening:
             return
         self.listening = False
@@ -1663,6 +1719,7 @@ class Brain(Extras):
         fallback says the name came from vosk rather than the trained ear,
         so a phrase that is not meant for her must stay out of the mind;
         speaker is the optional voice profile verdict from the ears daemon"""
+        self.hearing_clear(keep_text=True)
         if self.listening:
             return                          # the mic is lent to a click-listen: not her name
         if self.thinking:

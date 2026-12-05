@@ -591,6 +591,14 @@ try:
     assert entries['stt_early_read']['choices'] == [True, False]
     assert entries['stt_early_read']['title']['ru'] and entries['stt_early_read']['title']['en']
     assert entries['stt_early_read']['hint']['ru'] and entries['stt_early_read']['hint']['en']
+    assert entries['stt_stream']['type'] == 'switch'
+    assert entries['stt_stream']['section'] == 'ears'
+    assert entries['stt_stream_engine']['type'] == 'select'
+    assert entries['stt_stream_engine']['choices'] == ['auto', 'nemotron', 'gigaam', 'vosk']
+    assert (entries['stt_partial_interval_ms']['min'],
+            entries['stt_partial_interval_ms']['max']) == (100, 1000)
+    assert entries['stt_partial_interval_ms']['step'] == 50
+    assert catalog.validate_settings_patch({'stt_stream': 'true'}) == {'stt_stream': True}
     assert entries['phrase_tail_ms']['section'] == 'ears'
     assert entries['phrase_tail_ms']['page'] == 'voice'
     assert (entries['phrase_tail_ms']['min'], entries['phrase_tail_ms']['max'],

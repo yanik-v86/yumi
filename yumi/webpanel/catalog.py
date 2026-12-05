@@ -154,6 +154,8 @@ KEY_SECTION = {
     'stt_engine': 'ears', 'stt_beam': 'ears', 'stt_hotwords': 'ears',
     'stt_mic': 'ears', 'stt_echo': 'ears', 'stt_early_read': 'ears',
     'stt_selfmute': 'ears', 'speaker_verify': 'ears', 'speaker_threshold': 'ears',
+    'stt_stream': 'ears', 'stt_stream_engine': 'ears',
+    'stt_partial_interval_ms': 'ears',
     'speaker_min_ms': 'ears', 'speaker_join_policy': 'dialogue',
     'phrase_tail_ms': 'ears', 'wake_after': 'ears',
     'wake_read_s': 'ears',
@@ -178,6 +180,7 @@ CHOICES = {
     'tts_en_speaker': engines.EN_SPEAKERS,
     'tts_ru_model': engines.RU_MODELS,
     'stt_engine': ['whisper', 'nemotron', 'gigaam'],
+    'stt_stream_engine': ['auto', 'nemotron', 'gigaam', 'vosk'],
     'stt_size': ['small', 'big'],
     'stt_echo': [True, False],
     'stt_early_read': [True, False],
@@ -213,6 +216,10 @@ CHOICE_LABELS = {
                      'v4_ru': {'en': 'v4 (older)', 'ru': 'v4 (старая)'}},
     'stt_engine': {'whisper': 'Whisper', 'nemotron': 'Nemotron 0.6b',
                    'gigaam': {'en': 'GigaAM-v4 (Russian)', 'ru': 'GigaAM-v4 (русский)'}},
+    'stt_stream_engine': {'auto': {'en': 'auto', 'ru': 'авто'},
+                          'nemotron': 'Nemotron 0.6b',
+                          'gigaam': {'en': 'GigaAM-v4 (Russian)', 'ru': 'GigaAM-v4 (русский)'},
+                          'vosk': {'en': 'Vosk draft', 'ru': 'Vosk (черновик)'}},
     'stt_size': {'small': {'en': 'Lite', 'ru': 'Лёгкая'},
                  'big': {'en': 'Sharp', 'ru': 'Точная'}},
     'wake_sensitivity': {'normal': {'en': 'Normal', 'ru': 'Обычная'},
@@ -250,6 +257,8 @@ TYPES = {
     'web_panel_session_hours': 'number', 'phrase_tail_ms': 'number',
     'wake_after': 'number', 'wake_read_s': 'number', 'stt_beam': 'number',
     'stt_hotwords': 'text',
+    'stt_stream': 'switch', 'stt_stream_engine': 'select',
+    'stt_partial_interval_ms': 'number',
     'timer_sound': 'path', 'tts_pitch': 'range',
     'tts_ru_speaker': 'select', 'tts_en_speaker': 'select',
     'tts_ru_model': 'select',
@@ -282,6 +291,7 @@ RANGES = {
     'web_panel_port': (1024, 65535, 1), 'web_panel_session_hours': (1, 8760, 1),
     'phrase_tail_ms': (300, 3000, 50), 'wake_after': (0, 10, 0.1),
     'wake_read_s': (2, 10, 0.5), 'stt_beam': (1, 16, 1),
+    'stt_partial_interval_ms': (100, 1000, 50),
     'conversation_timeout_s': (3, 30, 1),
     'chat_fallback_after': (0.2, 10, 0.2), 'embed_timeout': (0.1, 5, 0.1),
     'conversation_gap_reset_min': (1, 120, 1),
@@ -406,6 +416,9 @@ TITLES = {
     'stt_echo': {'en': 'Echo canceller', 'ru': 'Подавление эха'},
     'stt_early_read': {'en': 'Read the phrase on the fly', 'ru': 'Читать фразу на ходу'},
     'stt_selfmute': {'en': 'Close ears while speaking', 'ru': 'Закрывать ушки, пока говорит'},
+    'stt_stream': {'en': 'Words while you speak', 'ru': 'Слова, пока говоришь'},
+    'stt_stream_engine': {'en': 'Partial reader', 'ru': 'Чтец промежуточных слов'},
+    'stt_partial_interval_ms': {'en': 'Partial refresh (ms)', 'ru': 'Обновление промежуточных (мс)'},
     'speaker_verify': {'en': 'Recognise voices', 'ru': 'Различать голоса'},
     'speaker_threshold': {'en': 'Voice match line', 'ru': 'Порог совпадения голоса'},
     'speaker_min_ms': {'en': 'Clean voice needed (ms)', 'ru': 'Чистого голоса нужно (мс)'},
@@ -558,6 +571,12 @@ HINTS = {
                      'ru': 'Редкие слова, которые ухо часто коверкает, через запятую (например: анекдот, терминал). Пусто — другое ухо уже подсказывает написание по той же записи. Подсказка идёт только в декодер и не попадает в промпт чата.'},
     'stt_early_read': {'en': 'The ear starts reading the phrase while the quiet of “Quiet before the phrase ends” still runs, so the answer comes about 0.3 s sooner. Off = read only after the silence has ended, as before.',
                        'ru': 'Ухо начинает читать фразу, пока ещё идёт тишина из «Тишина до конца фразы», поэтому ответ приходит примерно на 0,3 с раньше. Выкл — читать только после конца тишины, как раньше.'},
+    'stt_stream': {'en': 'The bubble and the panel show the words while the phrase is still being spoken, not only the finished text. The final reading still lands about 0.3 s after the silence ends.',
+                   'ru': 'Бабла и панель показывают слова, пока фраза ещё говорится, а не только готовый текст. Финальное чтение всё равно приходит примерно через 0,3 с после конца тишины.'},
+    'stt_stream_engine': {'en': 'auto follows the phrase ear. Nemotron is true streaming at a fixed 560 ms window. GigaAM’s shipped ONNX is offline, so its partials are snapshots re-decoded every interval, not a chunked encoder. The Vosk draft is cheap and always available.',
+                          'ru': 'авто повторяет ухо фраз. Nemotron — настоящий поток с фиксированным окном 560 мс. ONNX-модель GigaAM работает офлайн, поэтому её промежуточные слова — это снимки, заново прочитанные каждый интервал, а не потоковый энкодер. Vosk-черновик дешёвый и доступен всегда.'},
+    'stt_partial_interval_ms': {'en': 'How often a partial reading is refreshed (100–1000 ms, 50 ms steps). Lower feels livelier and costs more CPU.',
+                                'ru': 'Как часто обновляется промежуточное чтение (100–1000 мс, шаг 50). Меньше — живее и дороже по процессору.'},
     'phrase_tail_ms': {'en': 'How much quiet ends a phrase (300–3000 ms, 600 by default). Raise it if she cuts you off during pauses; lower it if answers come too slow.',
                        'ru': 'Сколько тишины завершает фразу (300–3000 мс, по умолчанию 600). Подними, если она перебивает на паузах; понизь, если ответы приходят слишком медленно.'},
     'speaker_verify': {'en': 'Profiles are kept in a private speakers.json file. Only profile labels and ids are shown in the panel; the voice vectors never leave the app.',
@@ -760,7 +779,7 @@ def coerce(key, value):
         if isinstance(value, str):
             return value.strip().lower() in ('1', 'true', 'on', 'yes')
         return bool(value)
-    if key in ('chatter_facts', 'intents_log_level'):
+    if key in ('chatter_facts', 'intents_log_level', 'stt_stream_engine'):
         mode = str(value or '').strip().lower()
         if mode not in CHOICES[key]:
             raise ValueError(f'{key} must be one of {", ".join(CHOICES[key])}')

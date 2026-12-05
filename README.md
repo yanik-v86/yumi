@@ -685,6 +685,16 @@ default, 300–3000 ms, **Quiet before the phrase ends**) applies on the next ph
 without restarting the ears; too small a value can cut a phrase short at a pause between
 words.
 
+With `stt_stream` (on by default, **Settings → Her ears → Words while you speak**) the
+words appear in the bubble and in the panel while you are still speaking, refreshed
+every `stt_partial_interval_ms` (300 ms by default, 100–1000 ms, **Partial refresh**).
+The final reading still lands about 0.3 s after the silence ends. `stt_stream_engine`
+(**Partial reader**) picks who produces the partials: `auto` follows the phrase ear,
+`nemotron` is true streaming at a fixed 560 ms window, and `vosk` gives a cheap draft
+that is always available. GigaAM's shipped ONNX model is offline, so its partials are
+snapshots re-decoded every interval rather than a chunked encoder — a little behind a
+true stream, but the same steady text as its final reading.
+
 The phrase after the name is read from the tape, not from Vosk's passing stream: how many
 seconds to take is `wake_read_s` (4 s by default, **Settings → Her ears → Phrase window after
 the name**). A command is short, so a longer window adds latency, not words. When the chosen

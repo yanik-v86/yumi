@@ -307,11 +307,14 @@ class SensesMixin:
                 return
             self.hush()                     # still sounding after the wait: she gives way to you
             ears.unmute()                   # her voice is gone: the ears open for you at once
+            self._hear_clear()              # a previous phrase must not linger while we listen
             res = ears.listen(lang=self.settings.get('speech_lang', 'en'), secs=secs,
                               size=self.settings.get('stt_size', 'small'),
                               mic=self.settings.get('stt_mic'),
                               engine=self.settings.get('stt_engine'),
-                              beam=self.settings.get('stt_beam', 5))
+                              beam=self.settings.get('stt_beam', 5),
+                              on_partial=self._hear_partial,
+                              partial_ms=self.settings.get('stt_partial_interval_ms', 300))
             text = res.get('text') if isinstance(res, dict) else res
             vtxt = res.get('vosk', '') if isinstance(res, dict) else ''
             self._vs('held', 'processing the heard phrase')
@@ -336,12 +339,15 @@ class SensesMixin:
         self.followup_waiting = True
         join = (bool(self.settings.get('speaker_verify', False))
                 and self.settings.get('speaker_join_policy', 'addressed') != 'off')
+        self._hear_clear()            # the phrase before this one is over
         try:
             res = ears.listen(lang=self.settings.get('speech_lang', 'en'), secs=secs,
                               size=self.settings.get('stt_size', 'small'),
                               mic=self.settings.get('stt_mic'),
                               engine=self.settings.get('stt_engine'),
-                              beam=self.settings.get('stt_beam', 5), join=join)
+                              beam=self.settings.get('stt_beam', 5), join=join,
+                              on_partial=self._hear_partial,
+                              partial_ms=self.settings.get('stt_partial_interval_ms', 300))
         finally:
             self.followup_waiting = False
         if conv.stale(cid) or not conv.active:
@@ -434,6 +440,28 @@ class SensesMixin:
             GLib.idle_add(lambda: getattr(self.voice_state, method)(*args) and False)
         except Exception:
             pass
+
+    def _hear_partial(self, payload):
+        """show what the ear is reading right now, on the GTK thread only.
+
+        Partials are a display: the authoritative phrase still arrives through
+        heard()/heard_text(), so a partial can never feed the brain.
+        """
+        snap = payload if isinstance(payload, dict) else {}
+        text = str(snap.get('text') or '')
+        final = bool(snap.get('final'))
+        engine = str(snap.get('engine') or '')
+        source = str(snap.get('source') or '')
+        GLib.idle_add(lambda t=text, f=final, e=engine, s=source:
+                      self.ev(lambda b: (getattr(b, 'hearing_partial', None) is not None
+                                         and b.hearing_partial(t, final=f, engine=e,
+                                                               source=s))) and False)
+
+    def _hear_clear(self):
+        """drop a stale partial before a new listening window opens."""
+        GLib.idle_add(lambda: self.ev(
+            lambda b: (getattr(b, 'hearing_clear', None) is not None
+                       and b.hearing_clear())) and False)
 
     def _wake_wait_free(self, b, gen):
         """hold a recognised phrase while the previous answer finishes.
@@ -530,6 +558,7 @@ class SensesMixin:
                     continue            # the mic is lent to a click-listen: not ours now
                 self._vs('listening', 'wake', 'listening for the wake word')
                 self.wake_waiting = True
+                self._hear_clear()      # no stale words from the window before
                 try:
                     res = ears.wake(lang=self.settings.get('speech_lang', 'en'),
                                     word=self.settings.get('wake_word', 'юми'), secs=120,
@@ -542,7 +571,9 @@ class SensesMixin:
                                     engine=self.settings.get('stt_engine'),
                                     beam=self.settings.get('stt_beam', 5),
                                     oww_ear=self.settings.get('wake_ear', 'auto'),
-                                    hints=self.wake_hints(b))
+                                    hints=self.wake_hints(b),
+                                    on_partial=self._hear_partial,
+                                    partial_ms=self.settings.get('stt_partial_interval_ms', 300))
                 finally:
                     # A stale loop must not clear the flag of the fresh one.
                     if gen == self.wake_gen:
@@ -604,12 +635,15 @@ class SensesMixin:
                 else:
                     # «юми» без текста: ухо openWakeWord только имя ловит,
                     # команда за ней теряется — слушаем фразу, которая пошла после имени
+                    self._hear_clear()  # the name is behind us: only the phrase is shown
                     cmd = ears.listen(lang=self.settings.get('speech_lang', 'ru'),
                                       secs=15,
                                       size=self.settings.get('stt_size', 'small'),
                                       mic=self.settings.get('stt_mic'),
                                       engine=self.settings.get('stt_engine'),
-                                      beam=self.settings.get('stt_beam', 5))
+                                      beam=self.settings.get('stt_beam', 5),
+                                      on_partial=self._hear_partial,
+                                      partial_ms=self.settings.get('stt_partial_interval_ms', 300))
                     if cmd:
                         said = cmd.get('text') or ''
                         vtxt = cmd.get('vosk') or ''   # the other reading, as on the click-listen

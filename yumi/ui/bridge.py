@@ -232,6 +232,9 @@ class WebBridge:
     def voice_state(self):
         return self._on(lambda: self.app.voice_state.snapshot())
 
+    def hearing(self):
+        return self._on(self.app._web_hearing_snapshot)
+
     def voice_pause(self):
         return self._on(self.app._web_voice_pause)
 

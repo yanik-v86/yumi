@@ -171,6 +171,7 @@ export const api = {
   speakerClear: () => api.post('/api/speaker/clear'),
 
   voiceState: () => api.get('/api/voice/state'),
+  voiceHearing: () => api.get('/api/voice/hearing'),
   voicePause: () => api.post('/api/voice/pause'),
   voiceResume: () => api.post('/api/voice/resume'),
   voiceRelease: () => api.post('/api/voice/release'),
@@ -217,7 +218,7 @@ export const api = {
   },
 };
 
-export const EVENTS = ['hello', 'status', 'bubble', 'settings', 'files', 'jobs', 'actions', 'chat', 'chat_models', 'llm', 'notes', 'quick-replies', 'server', 'doctor', 'intents_log'];
+export const EVENTS = ['hello', 'status', 'bubble', 'hearing', 'settings', 'files', 'jobs', 'actions', 'chat', 'chat_models', 'llm', 'notes', 'quick-replies', 'server', 'doctor', 'intents_log'];
 
 export function connectEvents(onEvent, onState) {
   let source = null;

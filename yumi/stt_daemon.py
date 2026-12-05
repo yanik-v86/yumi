@@ -64,6 +64,11 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+try:
+    from yumi import stt_stream   # live partials: true Nemotron stream, pseudo GigaAM
+except Exception:                 # noqa: BLE001 - an old tree still hears whole phrases
+    stt_stream = None
+
 HOME = Path(os.environ.get('YUMI_STT_HOME') or Path.home() / '.local/share/yumi/stt')
 STATE = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'yumi' / 'stt' / 'port.json'
 RATE = 16000                            # the small models want 16 kHz mono s16
@@ -75,7 +80,9 @@ MODELS = {                              # lang: size: (zip on alphacephei.com, f
 }
 WHISPER_SIZE = {'small': 'small',       # faster-whisper's own names for the sizes
                 'big': 'large-v3'}
-VERSION = 34                            # bumped when the protocol changes: stale twins are restarted
+VERSION = 35                            # bumped when the protocol changes: stale twins are restarted
+                                        # (35: /hearing publishes the live partial text while a phrase
+                                        #     is still being said; /ping reports the stream dials)
                                         # (34: /ping reports the effective phrase tail and the early
                                         #     read; the trained ear stays warm between wakes, the
                                         #     models and the microphone have separate locks)
@@ -251,7 +258,8 @@ def _ear_tuning():
     'stt_early_read' (read the tape while the tail is still running) in
     ~/.config/yumi/settings.json. Everything is clamped to the safe range; a
     missing or broken file keeps the defaults."""
-    t = {'tail_ms': VAD_TAIL, 'wake_after': WAKE_AFTER, 'early_read': True}
+    t = {'tail_ms': VAD_TAIL, 'wake_after': WAKE_AFTER, 'early_read': True,
+         'stream': True, 'stream_engine': 'auto', 'partial_ms': 300}
     try:
         st = json.loads((Path.home() / '.config' / 'yumi' / 'settings.json').read_text())
     except (OSError, ValueError):
@@ -266,6 +274,19 @@ def _ear_tuning():
         pass
     try:
         t['early_read'] = bool(st.get('stt_early_read', True))
+    except (TypeError, ValueError):
+        pass
+    # live partials while the phrase is still being said: the panel's dials.
+    # 'auto' means the phrase engine if it streams (Nemotron, GigaAM), else vosk.
+    try:
+        t['stream'] = bool(st.get('stt_stream', True))
+    except (TypeError, ValueError):
+        pass
+    stream_engine = str(st.get('stt_stream_engine') or 'auto').strip().lower()
+    t['stream_engine'] = stream_engine if stream_engine in (
+        'auto', 'nemotron', 'gigaam', 'vosk') else 'auto'
+    try:
+        t['partial_ms'] = max(100, min(1000, int(st.get('stt_partial_interval_ms') or 300)))
     except (TypeError, ValueError):
         pass
     return t
@@ -2039,6 +2060,52 @@ class Ears:
         self.mic_lock = threading.RLock()
         self.mlock = threading.RLock()  # the model caches and every engine call
         self.tap = Tap(self)
+        # the live hearing: what the ears think is being said right now, read by
+        # the app through /hearing while the phrase is still running. A generation
+        # number makes a stale publisher harmless: begin() bumps it, a set from
+        # an older phrase is ignored.
+        self.hearing = {'gen': 0, 'text': '', 'final': True,
+                        'engine': '', 'source': '', 'at': 0.0}
+        self._hearing_lock = threading.Lock()
+
+    def hearing_begin(self, engine=''):
+        """a new phrase starts: bump the generation and reset the live text"""
+        with self._hearing_lock:
+            gen = int(self.hearing.get('gen', 0)) + 1
+            self.hearing.update({'gen': gen, 'text': '', 'final': True,
+                                 'engine': str(engine or ''), 'source': '',
+                                 'at': time.monotonic()})
+            return gen
+
+    def hearing_set(self, gen, text, source='', final=False):
+        """publish a partial for the generation `gen`; False when it is stale"""
+        text = ' '.join(str(text or '').split())
+        with self._hearing_lock:
+            if gen != self.hearing.get('gen'):
+                return False
+            self.hearing['text'] = text
+            self.hearing['final'] = bool(final)
+            self.hearing['source'] = str(source or '')
+            self.hearing['at'] = time.monotonic()
+            return True
+
+    def hearing_final(self, gen, text, source=''):
+        """the authoritative text of the phrase that just ended"""
+        return self.hearing_set(gen, text, source, True)
+
+    def hearing_clear(self, gen=None):
+        """forget the live text: a stop, a quick word, or no phrase at all"""
+        with self._hearing_lock:
+            if gen is not None and gen != self.hearing.get('gen'):
+                return
+            self.hearing['text'] = ''
+            self.hearing['final'] = True
+            self.hearing['at'] = time.monotonic()
+
+    def hearing_snapshot(self):
+        """a copy of the live hearing for the HTTP thread (never a live dict)"""
+        with self._hearing_lock:
+            return dict(self.hearing)
 
     def model(self, lang, size='small'):
         """the recognizer's factory: the model folder, downloaded on the first need;
@@ -2258,6 +2325,35 @@ class Ears:
         text, _ear, variants = self.read_tape(said, lang, size, engine, beam, hotwords)
         return text, variants
 
+    def _stream_open(self, se, lang, size, beam):
+        """the live partial reader for the chosen engine, or None: Nemotron is a
+        true incremental stream, GigaAM is re-read from its growing tape by a
+        background worker (its ONNX graph is offline), everything else publishes
+        vosk's own partial only. size is unused here; the phrase engines have no
+        small/big dial."""
+        if stt_stream is None:
+            return None
+        try:
+            if se == 'nemotron':
+                rec = self.nemotron(beam)
+                return stt_stream.NemoStream(rec, lang) if rec is not None else None
+            if se == 'gigaam':
+                if self.gigaam() is None:
+                    return None
+
+                def decode(pcm):
+                    try:
+                        with self.mlock:        # one model read at a time
+                            return transcribe_gigaam_model(self.gigaam(), pcm, lang)
+                    except Exception:       # noqa: BLE001 - a failed read is silence
+                        return ''
+
+                return stt_stream.GigaStream(decode, TUNE.get('partial_ms', 300))
+        except Exception as e:              # noqa: BLE001 - no stream, the phrase still reads
+            log('the live stream would not open: ' + str(e)[-120:])
+            return None
+        return None
+
     def listen(self, lang, secs, quiet, size='small', mic=None, engine='whisper', beam=5,
                join=False):
         """hear one phrase: text, vosk's reading, the tape and (optionally) who said it"""
@@ -2278,6 +2374,7 @@ class Ears:
             self.busy, self.abort = True, False
             proc = None                     # the recorder may never be born: the finally checks
             sel = None                      # the selector may never be born too
+            live = None                     # the live partial reader, once opened
             try:
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             except OSError as e:
@@ -2299,6 +2396,15 @@ class Ears:
                     return self.read_tape(pcm, lang, size, engine, beam, early_hint[0])
 
                 early = EarlyRead(early_decode)     # the phrase read during its tail
+                # the live hearing: one stream (Nemotron), one pseudo-stream
+                # (GigaAM) or vosk's own partial, published while the phrase runs
+                stream_on = bool(TUNE.get('stream', True)) and stt_stream is not None
+                se = (stt_stream.resolve_engine(TUNE.get('stream_engine', 'auto'), engine)
+                      if stream_on else 'vosk')
+                gen = self.hearing_begin(se) if stream_on else 0
+                live = self._stream_open(se, lang, size, beam) if stream_on else None
+                last_pub = 0.0
+                last_pub_text = ''
                 # the sound arrives already hushed: the noise-canceling source the
                 # settings pick does the cleaning, the ears take it as it comes —
                 # every millisecond of python filtering went to the hearing instead
@@ -2340,6 +2446,36 @@ class Ears:
                         continue        # she is speaking: the ears are closed
                     voiced = det.feed(chunk)              # the voice detector follows the frames
                     utt.feed(chunk, voiced)               # the phrase collects on the tape whole
+                    if live is not None:
+                        try:
+                            with self.mlock:              # the recognizer is called alone
+                                live.feed(chunk)
+                        except Exception as e:            # noqa: BLE001 - a dead stream is no stream
+                            log('the live stream stopped: ' + str(e)[-120:])
+                            try:
+                                live.close()
+                            except Exception:             # noqa: BLE001 - close is best effort
+                                pass
+                            live = None
+                    # vosk's own partial is the instant draft for every engine:
+                    # read once here, reused by the early hint and the quiet check
+                    vpart = json.loads(rec.PartialResult() or '{}').get('partial', '')
+                    now = time.monotonic()
+                    if stream_on and (now - last_pub >= TUNE.get('partial_ms', 300) / 1000.0
+                            or not last_pub_text):
+                        last_pub = now
+                        eng_text = ''
+                        if live is not None:
+                            try:
+                                with self.mlock:  # the early read may share the model
+                                    eng_text = live.partial() or ''
+                            except Exception:     # noqa: BLE001 - a dead stream is no draft
+                                eng_text = ''
+                        pub = eng_text or vpart
+                        src = se if eng_text else 'vosk'
+                        if pub and pub != last_pub_text:
+                            if self.hearing_set(gen, pub, src):
+                                last_pub_text = pub
                     if voiced:
                         early.invalidate()   # the phrase went on: the snapshot is stale
                     elif early_on and det.speech_ms >= PHRASE_MIN \
@@ -2347,9 +2483,7 @@ class Ears:
                         # the voice has been quiet for a quarter of the tail: the
                         # decoder gets the rest of it as a head start. A new voice
                         # later invalidates the generation and the tape reads anew.
-                        early_hint[0] = hotwords_text(
-                            json.loads(rec.PartialResult() or '{}').get('partial', ''),
-                            TUNE.get('stt_hotwords', ''))
+                        early_hint[0] = hotwords_text(vpart, TUNE.get('stt_hotwords', ''))
                         early.offer(utt.snapshot(), voiced, det.speech_ms,
                                     det.silence_ms, True)
                     if rec.AcceptWaveform(chunk):         # vosk heard the phrase end
@@ -2358,16 +2492,33 @@ class Ears:
                     # a click or a knock passes the detector for a moment: a breath of
                     # speech (under 0.4 s) is not yet a phrase, so the quiet after it
                     # does not end the listen — the real words may still be coming
-                    if det.speech_ms >= PHRASE_MIN and det.silence_ms >= tail_ms:
+                    # a streamed phrase ends sooner: its live text is already on screen,
+                    # so 300 ms of quiet is enough to hand the authoritative reading over
+                    end_tail = min(tail_ms, 300) if (stream_on and live is not None) else tail_ms
+                    if det.speech_ms >= PHRASE_MIN and det.silence_ms >= end_tail:
                         end_t = time.monotonic()
                         break                             # the voice died down: the phrase is over
-                    if time.monotonic() - t0 > quiet and not json.loads(
-                            rec.PartialResult() or '{}').get('partial'):
+                    if time.monotonic() - t0 > quiet and not vpart:
                         end_t = time.monotonic()
                         break                             # nothing but quiet: do not wait
                 if not end_t:
                     end_t = time.monotonic()   # the window ran out: the answer starts here
                 said = utt.take()
+                # the live reader is done with the phrase: Nemotron's own stream
+                # already holds the finished words (the same audio, the same
+                # engine), so it can stand as the authoritative reading without a
+                # second full decode; GigaAM's snapshot worker is stopped here so
+                # it does not fight the final read for the model lock.
+                live_text = ''
+                if live is not None and not self.abort:
+                    try:
+                        if se == 'nemotron':    # the early read may share the model
+                            with self.mlock:
+                                live_text = live.finish() or ''
+                        else:                   # GigaAM stops its own worker before the read
+                            live_text = live.finish() or ''
+                    except Exception:       # noqa: BLE001 - the batch read still stands
+                        live_text = ''
                 # on a stop/click the answer is not needed: do not wait for the
                 # early decoder on the response path (it may still be thinking)
                 early_text = None if self.abort else early.take()
@@ -2388,6 +2539,10 @@ class Ears:
                     variants.append(('vosk', vtext))
                     if early_hit:             # the tail was long enough for the early read
                         text, ear, tape_variants = early_text, early.ear, early.variants
+                    elif live_text and engine == 'nemotron' and se == 'nemotron':
+                        # the live stream read this very tape: no second decode
+                        text, ear = live_text, 'nemotron'
+                        tape_variants = [('nemotron', live_text)]
                     else:
                         text, ear, tape_variants = self.read_tape(
                             said, lang, size, engine, beam, hint)
@@ -2400,6 +2555,10 @@ class Ears:
                 if not text:                  # whisper silent or away: vosk's words stand in
                     text = vtext
                     ear = ear or 'vosk'
+                if stream_on:                 # the phrase's authoritative reading replaces the draft
+                    self.hearing_final(gen, text, ear or se)
+                    if self.abort:
+                        self.hearing_clear(gen)
                 # one line per phrase: the tail that ended it, ms from that end to
                 # the ready text and whether the early read carried the answer
                 if det.speech_ms >= PHRASE_MIN:  # a phrase, not a silent poll
@@ -2413,6 +2572,11 @@ class Ears:
             finally:
                 # the answer must not wait for a dying recorder: terminate is sent
                 # here, the wait and the pipes are let go by a short-lived thread
+                if live is not None:
+                    try:
+                        live.close()
+                    except Exception:       # noqa: BLE001 - closing is best effort
+                        pass
                 if sel is not None:
                     try:
                         sel.close()
@@ -2514,8 +2678,10 @@ class Ears:
             """ms from the first voice on the air to now: the wake's latency"""
             return round((time.monotonic() - voice_t0) * 1000.0) if voice_t0 else None
 
-        def wake_result(text, why, score=0.0, variants=None):
+        def wake_result(text, why, score=0.0, variants=None, source=''):
             """the wake's answer and its diary line"""
+            if stream_on:           # the live draft is replaced by the real reading
+                self.hearing_final(gen, text, source or se)
             # the diary takes the wake's word too: without it a line of
             # recogn.txt never says the name was heard and what was read
             # after it — the name stands first unless the reading already
@@ -2576,7 +2742,7 @@ class Ears:
             if text and fallback_route(text, hints) != 'ignore':
                 judge_note(f'WAKE vosk fallback ({text!r})')
                 return wake_result(text, 'vosk_fallback', wake_score,
-                                   variants=[('vosk', text)])
+                                   variants=[('vosk', text)], source='vosk')
             if fallback_wake or not TUNE['oww_confirm'] \
                     or wake_score >= TUNE['oww_confirm_below']:
                 return wake_result('', why, wake_score)
@@ -2585,6 +2751,8 @@ class Ears:
         def stop_result(text, state):
             """the stop's answer and its diary line: «стоп» overrides everything,
             and the record of when it happened is part of the wake's story"""
+            if stream_on:
+                self.hearing_clear(gen)
             diag.event(arbitration='STOP', reason='stop_command', vosk_text=text,
                        judge_called=False, final_wake=False, **diag_base(state))
             judge_note(f'STOP {text!r}')
@@ -2593,6 +2761,8 @@ class Ears:
         def quick_result(cmd, text):
             """a bare «тише»/«громче» passed the small ear without her name: the
             diary keeps it, the app turns the knob (same road as the stop word)"""
+            if stream_on:
+                self.hearing_clear(gen)
             diag.event(arbitration='QUICK', reason=cmd, vosk_text=text,
                        judge_called=False, final_wake=False, **diag_base('SLEEP'))
             judge_note(f'QUICK {cmd} {text!r}')
@@ -2645,6 +2815,7 @@ class Ears:
             ear_oww = None                  # the trained ear is born inside, released in the
                                             # finally and kept warm for the next wake
             voiced = False                  # the last chunk had a voice on it
+            live = None                     # the live partial reader, opened on the name
             try:
                 # the recorder is born first: whatever fails after it is cleaned
                 # up by the finally below. The trained ear is born after the busy
@@ -2720,6 +2891,26 @@ class Ears:
                 cool_note = [False]         # the cooldown logged once a window, not a storm
                 reject_until = [0.0]        # the same rejected sound must not ring again at once
                 judge_note(f'WAKE open {secs:.0f} s (OpenWakeWord only)')
+                # the live hearing: SLEEP publishes nothing, the name starts it.
+                # The reader is opened lazily so a window that never wakes does
+                # not load a streaming model for nothing.
+                stream_on = bool(TUNE.get('stream', True)) and stt_stream is not None
+                se = (stt_stream.resolve_engine(TUNE.get('stream_engine', 'auto'), engine)
+                      if stream_on else 'vosk')
+                gen = self.hearing_begin(se) if stream_on else 0
+                last_pub = 0.0
+                last_pub_text = ''
+                live_off = False            # opening already failed once: do not retry
+
+                def ensure_live():
+                    """open the chosen live reader once, right after the name"""
+                    nonlocal live, live_off
+                    if not stream_on or live is not None or live_off:
+                        return live
+                    live = self._stream_open(se, lang, size, beam)
+                    if live is None:
+                        live_off = True     # no stream this window: vosk's draft stands
+                    return live
 
                 def read_and_confirm():
                     """read the phrase tape and check a medium-confidence name.
@@ -2787,15 +2978,23 @@ class Ears:
                         return None
                     return wake_result(text, 'phrase_after_name' if text else 'name_alone',
                                        wake_score,
-                                       variants=variants if tape_variants else None)
+                                       variants=variants if tape_variants else None,
+                                       source=ear or se)
 
                 def reset_candidate():
                     """forget the rejected moment and listen on: the ears start clean,
                     the ring and the stop ear's finals speak no more of that sound."""
                     nonlocal woken, fallback_wake, wake_t, wake_score, heard_after
                     nonlocal utt, det, phrase_ms, last_voice_t, voice_t0, was_voiced
-                    nonlocal wake_pcm
+                    nonlocal wake_pcm, live, last_pub_text
                     wake_pcm = b''
+                    if live is not None:    # the live stream held the rejected words
+                        try:
+                            live.close()
+                        except Exception:   # noqa: BLE001 - closing is best effort
+                            pass
+                        live = None
+                    last_pub_text = ''
                     woken, fallback_wake = False, False
                     wake_t, wake_score, heard_after = 0.0, 0.0, ''
                     utt, det, phrase_ms = None, Detector(), 0.0
@@ -2809,6 +3008,8 @@ class Ears:
                         oww_ear_score(ear_oww, b'', reset=True)
                     _last_wake[0] = time.monotonic()
                     reject_until[0] = time.monotonic() + TUNE['oww_reject_cooldown']
+                    if stream_on:       # the rejected moment is not the phrase on screen
+                        self.hearing_clear(gen)
 
                 def finish_phrase():
                     """the phrase ended (or the window did): answer, or reject and
@@ -2828,6 +3029,7 @@ class Ears:
                     if tail is None:
                         return False
                     woken = True
+                    ensure_live()          # the phrase after the name gets a live draft
                     fallback_wake = bool(fallback)
                     wake_t = time.monotonic()
                     wake_score = 0.0
@@ -2879,13 +3081,15 @@ class Ears:
                                judge_called=False, final_wake=False,
                                **diag_base('LISTENING', voiced))
                     woken = True
+                    ensure_live()          # the name passed: the live draft starts here
                     fallback_wake = True       # the trained ear missed it
                     wake_t = now
                     wake_score = 0.0
                     _last_wake[0] = now
                     heard_after = tail
                     utt = None                 # the whole phrase is already in `text`
-                    return wake_result(tail, 'stt_sweep', 0.0, variants=variants)
+                    return wake_result(tail, 'stt_sweep', 0.0, variants=variants,
+                                       source=ear)
 
                 while time.monotonic() - t0 < secs:
                     if self.abort:
@@ -2946,6 +3150,13 @@ class Ears:
                             utt = None
                             voice_t0 = 0.0
                             was_voiced = False
+                            if live is not None:    # the gap tore the stream too
+                                try:
+                                    live.close()
+                                except Exception:   # noqa: BLE001 - closing is best effort
+                                    pass
+                                live = None
+                                last_pub_text = ''
                         continue
                     chunk = os.read(proc.stdout.fileno(), 4000)     # ~0.125 s of audio
                     last_chunk = time.monotonic()
@@ -3008,6 +3219,13 @@ class Ears:
                         utt = None
                         voice_t0 = 0.0
                         was_voiced = False
+                        if live is not None:    # her own voice never entered the stream
+                            try:
+                                live.close()
+                            except Exception:   # noqa: BLE001 - closing is best effort
+                                pass
+                            live = None
+                            last_pub_text = ''
                     # the stop ear: «стоп» overrides everything, wake word or not —
                     # in SLEEP a stop word in the passing speech stops her (as it
                     # always did), in LISTENING only a phrase that is a stop and
@@ -3085,6 +3303,7 @@ class Ears:
                             elif oww_wake_decision(stat):
                                 # the name is believed: OpenWakeWord alone decided
                                 woken = True
+                                ensure_live()      # the phrase after the name is streamed
                                 fallback_wake = False
                                 wake_t = time.monotonic()
                                 wake_score = stat['hi']
@@ -3128,11 +3347,40 @@ class Ears:
                         # from the one verdict that covers every shape of what may
                         # follow the name (the (0, 400) ms breath used to satisfy
                         # neither branch and the wake sat mute until the window died)
+                        ensure_live()   # a reset may have dropped the stream; reopen
                         if utt is not None:
                             utt.feed(chunk, voiced)
                         if voiced:
                             phrase_ms += len(chunk) / (RATE * 2.0) * 1000.0
                         now = time.monotonic()
+                        if live is not None:
+                            try:
+                                with self.mlock:      # the recognizer is called alone
+                                    live.feed(chunk)
+                            except Exception as e:    # noqa: BLE001 - a dead stream is no stream
+                                log('the live stream stopped: ' + str(e)[-120:])
+                                try:
+                                    live.close()
+                                except Exception:     # noqa: BLE001 - close is best effort
+                                    pass
+                                live = None
+                                live_off = True    # do not hammer a broken stream
+                        if stream_on and (
+                                now - last_pub >= TUNE.get('partial_ms', 300) / 1000.0
+                                or not last_pub_text):
+                            last_pub = now
+                            eng_text = ''
+                            if live is not None:
+                                try:
+                                    with self.mlock:  # the spare ear may share the model
+                                        eng_text = live.partial() or ''
+                                except Exception:     # noqa: BLE001 - a dead stream is no draft
+                                    eng_text = ''
+                            pub = eng_text or words
+                            src = se if eng_text else 'vosk'
+                            if pub and pub != last_pub_text:
+                                if self.hearing_set(gen, pub, src):
+                                    last_pub_text = pub
                         verdict = after_name(phrase_ms, now - max(last_voice_t, wake_t),
                                              now - wake_t, TUNE['wake_listen'])
                         if verdict == 'end':
@@ -3162,6 +3410,8 @@ class Ears:
                                reason='aborted' if self.abort else 'no_wake',
                                judge_called=False, final_wake=False,
                                **diag_base('SLEEP', voiced))
+                    if stream_on:
+                        self.hearing_clear(gen)
                     return {'woke': False, 'text': None}
                 # the name was heard and the window is over (a timeout or /stop):
                 # read what the tape holds and let a medium name be confirmed.
@@ -3178,8 +3428,15 @@ class Ears:
                 answer = read_and_confirm()
                 if answer is not None:
                     return answer
+                if stream_on:
+                    self.hearing_clear(gen)
                 return {'woke': False, 'text': None}
             finally:
+                if live is not None:
+                    try:
+                        live.close()
+                    except Exception:       # noqa: BLE001 - closing is best effort
+                        pass
                 if diag_wav and ear_tape:
                     wake_feed_wav(ear_tape)     # what the ear heard, for the shelf
                 fed = ear_oww.get('fed', 0) if ear_oww else 0
@@ -3444,7 +3701,10 @@ class Handler(BaseHTTPRequestHandler):
                                'gigaam': (HOME / 'gigaam' / 'full' / 'rnnt_encoder.onnx').exists(),
                                'downloading': self.ears.dl,
                                'tail': int(TUNE.get('tail_ms', VAD_TAIL)),
-                               'early': bool(TUNE.get('early_read', True))})
+                               'early': bool(TUNE.get('early_read', True)),
+                               'stream': bool(TUNE.get('stream', True)),
+                               'stream_engine': str(TUNE.get('stream_engine', 'auto')),
+                               'partial_ms': int(TUNE.get('partial_ms', 300))})
         if u.path == '/tap':
             # the ears' diary: /tap?on=1&lang=ru&size=small&mic=... starts it, on=0 stops,
             # a bare /tap just tells the state
@@ -3534,6 +3794,10 @@ class Handler(BaseHTTPRequestHandler):
             if 'speaker' in res:            # old clients ignore it
                 answer['speaker'] = res['speaker']
             return self._json(answer)
+        if u.path == '/hearing':
+            # the live hearing: the partial text while the phrase is still being
+            # said, and the final once it is over (one generation, one snapshot)
+            return self._json({'ok': True, **self.ears.hearing_snapshot()})
         if u.path != '/listen':
             return self._json({'error': 'no such path'}, 404)
         refresh_tune()                  # a word hint changed in the panel is live too

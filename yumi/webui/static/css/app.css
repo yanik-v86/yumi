@@ -283,6 +283,9 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
   font-size: 13px; min-height: 44px; position: relative; box-shadow: 4px 4px 0 var(--shadow);
 }
 .bubble::after { content: ""; position: absolute; left: 18px; bottom: -8px; width: 12px; height: 8px; background: var(--panel-2); border-left: 2px solid var(--line); border-bottom: 2px solid var(--line); }
+.hearing-line { color: var(--muted); font-size: 10px; font-style: italic; letter-spacing: .04em; padding: 4px 10px; overflow-wrap: anywhere; }
+.hearing-line:empty { display: none; }
+.hearing-line.final { color: var(--dim); font-style: normal; }
 .quick { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .timer-big { font-size: 42px; letter-spacing: .08em; font-weight: 700; text-align: center; padding: 10px 0 2px; }
 .timer-big.done { color: var(--amber); animation: blink .8s steps(1) infinite; }
