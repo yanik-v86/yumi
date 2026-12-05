@@ -82,6 +82,7 @@ b.thinking = False
 b.heard_text('просто болтовня ни о чем', fallback=True)
 assert not b.thinking, 'background talk must not wake the mind'
 assert not any(req[0] == 'chat_ask' for req in b.requests), b.requests
+assert b.bubble is None, 'no bubble for unaddressed talk'
 
 b = brain()
 b.custom = []
@@ -89,5 +90,6 @@ b.requests.clear()
 b.thinking = False
 b.heard_text('как дела', fallback=True)
 assert b.thinking and any(req[0] == 'chat_ask' for req in b.requests), b.requests
+assert b.bubble is None, 'the user phrase must never reach her bubble'
 
 print('ok')

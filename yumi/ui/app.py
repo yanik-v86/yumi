@@ -282,7 +282,7 @@ class App(PanelMixin, SensesMixin, Gtk.Application):
     def on_action(self, _a, param, name):
         self.do_activate()
         if name == ASK:
-            # the phrase goes in where the mic's words go: she wakes, says it back
+            # the phrase goes in where the mic's words go: she wakes
             # and answers with her voice, as if it had been heard in the room
             phrase = ' '.join(str(param.get_string() if param is not None else '').split())
             if phrase:

@@ -438,9 +438,9 @@ class WebBridge:
             reply = ''
             try:
                 bubble = b.bubble or {}
-                # heard_text echoes the typed line first; a second bubble is her
+                # no echo of the typed line: the first new bubble is her
                 # answer said at once.  A slow skill fills the live card later.
-                if int(bubble.get('id') or 0) > before + 1:
+                if int(bubble.get('id') or 0) > before:
                     reply = str(bubble.get('text') or '').strip()
             except Exception:
                 reply = ''

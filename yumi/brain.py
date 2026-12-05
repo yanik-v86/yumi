@@ -1766,10 +1766,6 @@ class Brain(Extras):
                 self.requests.append(('note_voice', {'action': 'add', 'text': text}))
                 return
         lang = self.settings.get('speech_lang', 'en')
-        if not fallback:
-            # back to you, quietly: you just said it.  No mouth, no early appearance —
-            # the answer will bring her out together with its first sound.
-            self.say_text(text, voice=False, appear=False)
         # Music first: «включи музыку» is her own library, «пауза» quiets what
         # plays — the built-in skill owns the sayings before any custom button,
         # whose «playerctl play-pause» would only toggle a stranger's player
@@ -1878,7 +1874,8 @@ class Brain(Extras):
             if kind == 'ignore':
                 _mind_log('fallback: not addressed, silent')
                 return
-            self.say_text(text, voice=False)   # it is for her: show it, then answer
+            # it is for her: the answer below brings her out alone — her bubble
+            # never repeats the user's phrase
         _mind_log('chat')
         # A long silence means a new dialogue: last week's voice chat must not
         # dominate this question.  The diary still recalls relevant old lines

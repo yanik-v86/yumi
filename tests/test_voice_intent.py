@@ -186,6 +186,7 @@ b = intents_brain([{'id': 'find', 'name': 'Поиск', 'enabled': True,
 b.requests.clear()
 assert b.voice_user_intent('найди мотыльков') is True
 assert ('url', 'https://example.org/?q=%D0%BC%D0%BE%D1%82%D1%8B%D0%BB%D1%8C%D0%BA%D0%BE%D0%B2') in b.requests
+assert b.bubble is None, 'an empty speak must not echo the user phrase'
 
 # a captured command answers in the bubble and through her normal voice path
 CAPTURE = dict(RULE, id='news', name='Новости', phrases=['новости'], keywords=[],

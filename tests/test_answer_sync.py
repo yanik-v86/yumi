@@ -27,11 +27,17 @@ def brain(settings=None):
                  Speech(s), lambda *_a: (10, 10))
 
 
-# эхо услышанной фразы больше не шевелит ртом и не вызывает её
+# тихая реплика не шевелит ртом; фраза пользователя в пузырь не попадает вовсе
 b = brain()
 assert b.say_text('погода', voice=False, appear=False)
 assert b.bubble and b.bubble['text'] == 'погода', b.bubble
-assert not b.out and b.talk_until == 0.0, 'quiet echo must not open her mouth'
+assert not b.out and b.talk_until == 0.0, 'quiet line must not open her mouth'
+
+b = brain()
+b.heard_text('как у тебя дела')
+assert b.bubble is None, 'the user phrase must never reach her bubble'
+assert any(r[0] == 'chat_ask' for r in b.requests), b.requests
+assert not b.out and b.talk_until == 0.0, 'no pop or mouth for the user phrase'
 
 # имя будит, но оставляет её у края до готового ответа
 b = brain()

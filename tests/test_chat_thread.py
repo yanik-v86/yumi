@@ -86,8 +86,6 @@ class CommandBrain:
     def wake_up(self, text):
         self.ran.append(text)
         self.bubble_n += 1
-        self.bubble = {'id': self.bubble_n, 'text': text}           # heard_text echoes it
-        self.bubble_n += 1
         self.bubble = {'id': self.bubble_n, 'text': 'Свет включён'}  # her answer
 
 
