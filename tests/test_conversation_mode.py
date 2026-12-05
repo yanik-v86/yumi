@@ -31,6 +31,14 @@ assert conv.extend(105.0, 'voice') and conv.id == first_id
 assert conv.exchanges == 2 and conv.last_at == 105.0
 assert conv.until == 115.0
 
+# an ignored background phrase listens only for what is left, no reset
+conv = Conversation(timeout=10)
+conv.begin(100.0, 'voice')
+conv.wait_start(100.0)
+conv.wait_start(104.0, min(10, conv.remaining(104.0)))
+assert conv.until == 110.0
+assert conv.remaining(104.0) == 6.0
+
 # a long answer must not expire the dialogue before the ears open
 conv = Conversation(timeout=5)
 conv.begin(100.0, 'voice')

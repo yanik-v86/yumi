@@ -233,15 +233,23 @@ def speaker_gate(text, spk, conv, hints):
         return 'pass'                       # старый демон / выключенная фича
     route = addressing.route(text, hints)
     who = addressing.addressee(text, labels(conv.participants))
-    if route == 'ignore' or who == 'other':
-        return 'ignore'
-    if spk['status'] == 'known' and spk['id'] in conv.participants:
-        return 'pass'
-    if spk['status'] == 'known':
+    if who == 'other':
+        return 'ignore'                     # «Борис, где ключи?»
+    status = spk.get('status')
+    if status not in ('known', 'unknown'):
+        return 'pass'                       # old daemon / disabled field
+    if status == 'known':
+        if spk['id'] in conv.participants:
+            return 'pass'                   # any phrase, including a declarative one
         twin = same_voice(spk['id'], conv.participants)   # «Голос 4» / «Голос 9»
         if twin:
             return 'pass'                   # the same person, enrolled twice
-    if spk['status'] == 'unknown' and spk.get('quality') and spk.get('joined_id'):
+        if route != 'ignore':
+            conv.add_participant(spk['id'])
+            return 'join'                   # another known person asks her
+        return 'ignore'                     # an outsider's remark does not join
+    if (spk.get('quality') and spk.get('joined_id') and route != 'ignore'
+            and policy != 'off'):
         return 'join'                       # только в follow-up и policy != off
     return 'ignore'
 ```
@@ -261,8 +269,16 @@ def speaker_gate(text, spk, conv, hints):
 двойника, а гейт видел «known, но не участник» и закрывал диалог с
 `reason='speaker'`. `speaker.same_voice()` сравнивает сами сэмплы профилей
 (максимальный косинус) и, если двойник ближе `SOFT_MATCH_SCORE` к участнику,
-гейт отвечает как участнику. Разные известные голоса по-прежнему остаются
-снаружи окна.
+гейт отвечает как участнику.
+
+С 2026-12-05 участник диалога может продолжать любой фразой, включая
+декларативную («самое популярное произведение автора»). Знакомый голос вне
+окна подключается, когда обращается к Юми, — за одним столом могут спрашивать
+несколько человек. Незнакомый голос по-прежнему требует `joined_id` от демона
+и проходит политику `speaker_join_policy`. Отклонённая фоновая фраза больше не
+закрывает диалог: гейт очищает `waiting_answer`, окно доживает свой исходный
+таймаут, и рядом стоящий телевизор не заставляет снова говорить имя.
+Подробности — `docs/handoff-conversation-mode.md`, раздел 12.
 
 ---
 

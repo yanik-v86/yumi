@@ -332,7 +332,19 @@ class SensesMixin:
         """
         b = self.brain
         conv = b.conversation
-        secs = float(self.settings.get('conversation_timeout_s', 10))
+        timeout = float(self.settings.get('conversation_timeout_s', 10))
+        if conv.last_wait:
+            # An ignored background phrase must not restart the silence timer:
+            # listen only for what is left of the original window.  A real
+            # follow-up opens a new window through conversation_extend(), so
+            # its own deadline is already later than this one.
+            secs = min(timeout, conv.remaining(b.now))
+            if secs <= 0.3:
+                GLib.idle_add(lambda: self.ev(
+                    lambda br: br.conversation_close('timeout')) and False)
+                return
+        else:
+            secs = timeout
         conv.wait_start(b.now, secs)
         self._vs('followup', 'the answer is over: waiting for your next phrase')
         ears.unmute()                 # her voice is gone: the ears open at once

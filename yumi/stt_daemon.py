@@ -1502,15 +1502,21 @@ def fallback_route(text, hints=()):
     return route(text, hints)
 
 
-def stt_wake_tail(text, spellings, hints=()):
+def stt_wake_tail(text, spellings, hints=(), exact=False):
     """a name read by the spare phrase ear and the wish that followed it.
 
     The name must stand at the head of what was read (wake_at's own rule): a
     talk that merely mentions «Юми» deep inside a sentence stays a dream.
     The wish must also be meant for her (fallback_route) — lyrics with her name
     in them must not turn the microphone on.
+
+    ``exact`` is for the case the trained ear is present: the spare ear then
+    trusts only a letter-for-letter name from the settings, never a fuzzy
+    hear-say.  A classroom recording once read «эти» as «эми» (a learned
+    hear-say of «юми») and the verb after it turned the whole room into a
+    command; an exact name cannot make that slip.
     """
-    tail, _said = wake_at(text or '', spellings, 1)
+    tail, _said = wake_at(text or '', spellings, 0 if exact else 1)
     if tail is None or fallback_route(tail, hints) == 'ignore':
         return None
     return tail
@@ -1562,15 +1568,26 @@ def _speaker_field(status='disabled', pid=None, score=0.0, quality=False, ms=0, 
             'quality': bool(quality), 'ms': int(ms), 'joined_id': joined}
 
 
-def speaker_voice(pcm, text='', join=False, wake=False, hints=()):
+SPEAKER_ID_MIN_MS = 800       # a known voice is recognised from a short follow-up too
+
+
+def speaker_voice(pcm, text='', join=False, wake=False, hints=(), enroll_pcm=None):
     """Verify (and sometimes enroll) the voice behind one phrase.
 
     ``wake`` enrolls a new or unknown voice at once (the first profile is made
     by the name itself); ``join`` may add a newcomer who addressed her without
     a name.  A short or noisy tape only produces quality=False — no profile.
+
+    ``pcm`` is the tape used for recognition.  ``enroll_pcm`` is the phrase
+    itself when the caller has a longer ring for the voice print: a follow-up
+    is identified from the ring (like the wake does), while ``speaker_min_ms``
+    stays the bar for enrolling or updating a profile.  Without this split a
+    five-second speaker_min_ms turned every normal short follow-up into
+    «unknown, quality=False» and the dialogue closed after one phrase.
     """
     tune = speaker_tune()
-    ms = int(len(pcm or b'') / (RATE * 2.0) * 1000)
+    phrase = enroll_pcm if isinstance(enroll_pcm, (bytes, bytearray)) and enroll_pcm else pcm
+    ms = int(len(phrase or b'') / (RATE * 2.0) * 1000)
     if not tune['enabled'] or not pcm:
         return _speaker_field(ms=ms)
     try:
@@ -1578,14 +1595,18 @@ def speaker_voice(pcm, text='', join=False, wake=False, hints=()):
         from yumi.addressing import addressee, route
     except ImportError:
         return _speaker_field(ms=ms)
-    quality = ms >= tune['min_ms'] and bool(speaker_sherpa.quality(pcm, tune['min_ms']))
-    if not quality:
+    quality = ms >= tune['min_ms'] and bool(speaker_sherpa.quality(phrase, tune['min_ms']))
+    # Identifying an already known voice does not need the whole enrollment
+    # tape: 3D-Speaker is ready well under a second.  Keep speaker_min_ms for
+    # the profile quality, but never let it swallow a short continuation.
+    verify_ms = max(400, min(int(tune['min_ms']), SPEAKER_ID_MIN_MS))
+    if not speaker_sherpa.quality(pcm, verify_ms):
         return _speaker_field('unknown', ms=ms)
-    vec = speaker_sherpa.embedding(pcm, tune['min_ms'])
+    vec = speaker_sherpa.embedding(pcm, verify_ms)
     if vec is None:
         return _speaker_field(ms=ms)    # the model is away: the old path still works
     found = profiles.verify(vec, tune['threshold'])
-    field = _speaker_field(found['status'], found['id'], found['score'], True, ms)
+    field = _speaker_field(found['status'], found['id'], found['score'], quality, ms)
 
     may_join = False
     if (wake or join) and found['status'] == 'unknown':
@@ -1600,14 +1621,14 @@ def speaker_voice(pcm, text='', join=False, wake=False, hints=()):
         # Only a genuinely new voice (below SOFT_MATCH_SCORE) gets a fresh
         # profile, and only on a wake or an addressed join.
         near_id, near_score = profiles.closest(vec)
-        if near_id and near_score >= profiles.SOFT_MATCH_SCORE:
+        if near_id and near_score >= profiles.SOFT_MATCH_SCORE and quality:
             pid = profiles.add_sample(near_id, vec)
             if pid:
-                field = _speaker_field('known', pid, near_score, True, ms)
-        elif wake:
+                field = _speaker_field('known', pid, near_score, quality, ms)
+        elif wake and quality:
             may_join = True
-    if (join and found['status'] == 'unknown' and field['status'] != 'known'
-            and tune['join_policy'] != 'off'):
+    if (join and quality and found['status'] == 'unknown'
+            and field['status'] != 'known' and tune['join_policy'] != 'off'):
         may_join = route(text, hints) != 'ignore' and addressee(text) == 'yumi'
         if may_join and tune['join_policy'] == 'strict':
             fingerprint = hashlib.sha256(
@@ -1622,7 +1643,7 @@ def speaker_voice(pcm, text='', join=False, wake=False, hints=()):
         source = 'wake' if wake else 'join'
         pid = profiles.enroll(vec, source=source)
         if pid:
-            field = _speaker_field('known', pid, found['score'], True, ms, pid)
+            field = _speaker_field('known', pid, found['score'], quality, ms, pid)
             _join_candidates.clear()
     return field
 
@@ -2387,6 +2408,8 @@ class Ears:
                 rec.SetWords(False)
                 det = Detector()
                 utt = Utterance()           # the phrase on tape, for whisper to read
+                ring = bytearray()          # the clean sound, for the voice print
+                RING_MAX = RATE * 8 * 2     # 8 s: the same ring the wake uses
                 early_hint = [TUNE.get('stt_hotwords', '')]
 
                 def early_decode(pcm):
@@ -2444,6 +2467,9 @@ class Ears:
                     heard = True
                     if muted():
                         continue        # she is speaking: the ears are closed
+                    ring += chunk
+                    if len(ring) > RING_MAX:
+                        del ring[:-RING_MAX]
                     voiced = det.feed(chunk)              # the voice detector follows the frames
                     utt.feed(chunk, voiced)               # the phrase collects on the tape whole
                     if live is not None:
@@ -2566,8 +2592,11 @@ class Ears:
                     log(f'STT {ear or engine} tail={tail_ms} read={read_ms} '
                         f'early={early_state}')
                 # the same tape goes to STT and to the voice-print ear; only the
-                # public verdict leaves the daemon, never the raw embedding
-                field = speaker_voice(said, text or vtext, join=join)
+                # public verdict leaves the daemon, never the raw embedding.
+                # The ring gives a known voice enough clean sound even when the
+                # follow-up itself is short; enrolling still uses the phrase.
+                tape = bytes(ring[-RING_MAX:]) or said
+                field = speaker_voice(tape, text or vtext, join=join, enroll_pcm=said)
                 return {'text': text, 'vosk': vtext, 'pcm': said, 'speaker': field}
             finally:
                 # the answer must not wait for a dying recorder: terminate is sent
@@ -2630,7 +2659,9 @@ class Ears:
         # all the names share one spelling book: «Юми стоп», «Захар стоп» and a
         # hearsay «юный» all count, whichever of them was said
         spellings = set()
+        exact_spellings = set()         # the settings' own names, no fuzzy hear-say
         for named in words:             # do not shadow the recorder's name below
+            exact_spellings |= variants(named)
             spellings |= variants(named) | hearsay_load(named)
         hints = [str(h) for h in (hints or ()) if str(h).strip()][:64]   # actions.json's voice
         if self.busy:                       # a wake or a listen already owns the mic:
@@ -3019,13 +3050,15 @@ class Ears:
                         reset_candidate()
                     return answer
 
-                def wake_from_vosk(words, fallback=False):
+                def wake_from_vosk(words, fallback=False, book=None, budget=1):
                     """the small ear's own reading of the name and the phrase: its
                     head comes off the ring, the rest is read by the phrase ear;
                     fallback says the trained ear missed the name (not the
-                    wake_ear: vosk mode, where vosk is the only ear)"""
+                    wake_ear: vosk mode, where vosk is the only ear).
+                    ``book``/``budget`` let a trained-ear window demand the exact
+                    name from the settings instead of a fuzzy hear-say."""
                     nonlocal woken, fallback_wake, wake_t, wake_score, heard_after, utt, det, phrase_ms
-                    tail, said = wake_at(words, spellings, 1)
+                    tail, said = wake_at(words, book if book is not None else spellings, budget)
                     if tail is None:
                         return False
                     woken = True
@@ -3072,7 +3105,13 @@ class Ears:
                         return stop_result(text, 'LISTENING' if woken else 'SLEEP')
                     if woken:
                         return None
-                    tail = stt_wake_tail(text, spellings, hints)
+                    # The trained ear is the authority: when it is here, the
+                    # spare ear may only act on a letter-for-letter name from
+                    # the settings.  A fuzzy hear-say over a classroom recording
+                    # read «эти» as «эми» and answered the room.
+                    exact = ear_oww is not None
+                    tail = stt_wake_tail(text, exact_spellings if exact else spellings,
+                                         hints, exact=exact)
                     judge_note(f'STT sweep ({text!r}) tail={tail!r} by={ear}')
                     if tail is None:
                         return None
@@ -3329,10 +3368,14 @@ class Ears:
                         # the trained ear missed the name, but the small one
                         # heard both it and a tail: a command, a phrase meant
                         # for her or a note may wake her; background talk is
-                        # not addressed and stays a dream (yumi/addressing.py)
-                        tail, said = wake_at(words, spellings, 1)
+                        # not addressed and stays a dream (yumi/addressing.py).
+                        # With the trained ear present only its names from the
+                        # settings count here: a learned one-letter hear-say
+                        # turned ordinary words («ему», «вами») into the name.
+                        tail, said = wake_at(words, exact_spellings, 0)
                         if tail is not None and fallback_route(tail, hints) != 'ignore':
-                            wake_from_vosk(words, fallback=True)
+                            wake_from_vosk(words, fallback=True,
+                                           book=exact_spellings, budget=0)
                     elif ear_oww is None and not woken and words:
                         # no trained ear (wake_ear: vosk, or auto without the
                         # model): the name from vosk's own words, the way the ears

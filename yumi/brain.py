@@ -1657,9 +1657,12 @@ class Brain(Extras):
         """'pass' — her words, 'join' — a newcomer, 'ignore' — somebody else's talk.
 
         Stop words are handled before this; a disabled feature or an old daemon
-        with no speaker field takes the old path.  Only a known voice already in
-        the window or an addressed newcomer with a fresh profile gets through —
-        even a wake word does not open the window to a voice outside it.
+        with no speaker field takes the old path.  A voice already in the window
+        may continue with any phrase, including a declarative one («самое
+        популярное произведение автора»), because that is what a dialogue is.
+        A known voice from outside the window joins when it addresses her; a
+        newcomer needs the daemon's fresh profile, which the join policy
+        controls.  A remark said to another person stays theirs.
         ``raw`` keeps the case and commas that ``drop_name()`` normalises away:
         «Борис, где ключи?» is an address to a person, not a question for her.
         """
@@ -1675,16 +1678,21 @@ class Brain(Extras):
         pid = spk.get('joined_id') or spk.get('id')
         self._speaker_current = (self._speaker_card(pid, spk.get('status', 'unknown'),
                                                     spk.get('score')) if pid else None)
-        if who == 'other' or route == 'ignore':
+        if who == 'other':
+            # «Борис, где ключи?» is said to a person, not to her
             self._speaker_last_event = 'ignored'
             return 'ignore'
         status = spk.get('status')
+        if status not in ('known', 'unknown'):
+            # a disabled gate or an old daemon with no speaker verdict: the
+            # pre-voice-print path still answers
+            return 'pass'
         known_id = str(spk.get('id') or '')
         if status == 'known':
             if known_id in conv.participants:
                 conv.participant_seen(known_id)
                 self._speaker_last_event = 'recognized'
-                return 'pass'
+                return 'pass'          # a participant may continue with any phrase
             twin = self._same_dialogue_voice(known_id)
             if twin:
                 # The same person was enrolled twice; the phrase landed on the
@@ -1695,9 +1703,22 @@ class Brain(Extras):
                 conv.participant_seen(twin)
                 self._speaker_last_event = 'recognized'
                 return 'pass'
+            if known_id and route != 'ignore':
+                # A known voice from outside this dialogue asked her something:
+                # several people may talk to one Yumi.  A declarative remark
+                # is still somebody else's talk and does not join.
+                conv.add_participant(known_id)
+                conv.participant_seen(known_id)
+                self._speaker_last_event = 'joined'
+                return 'join'
+            self._speaker_last_event = 'ignored'
+            return 'ignore'
+        # an unknown voice may join only after the daemon has enrolled it (the
+        # join policy decides whether one addressed phrase or two are needed)
         policy = self.settings.get('speaker_join_policy', 'addressed')
         if (status == 'unknown' and join and spk.get('quality')
-                and spk.get('joined_id') and policy != 'off'):
+                and spk.get('joined_id') and policy != 'off'
+                and route != 'ignore'):
             self._speaker_last_event = 'joined'
             return 'join'
         # an outsider cannot keep an open dialogue alive, wake word or no wake word
@@ -1845,22 +1866,23 @@ class Brain(Extras):
         if gate_active:
             verdict = self._speaker_gate(text, raw, speaker, join, wake=wake)
             if verdict == 'ignore':
-                # another person's talk must not answer or keep the window alive.
-                # followup_listen() had set waiting_answer before handing the
-                # phrase here; leaving it set parked the wake loop forever and
-                # Yumi stopped hearing her name until something else closed
-                # the dialogue (a hide, a stop, a settings change).
+                # Another voice or the room: no answer, no bubble, no voice, and
+                # no extension of the dialogue.  Keep the window itself open for
+                # its remaining time so a nearby TV cannot end a real
+                # conversation.  followup_listen() had set waiting_answer before
+                # handing the phrase here; it must be cleared or the wake loop
+                # would park until something else closed the dialogue.
                 _mind_log('speaker gate: not for me '
                           f'(status={speaker.get("status")}, '
                           f'id={speaker.get("id")}, score={speaker.get("score")}, '
                           f'quality={speaker.get("quality")}, '
                           f'in_dialogue={sorted(str(p) for p in self.conversation.participants)})')
-                route = self.conversation.last_route
-                self.conversation_close('speaker')
-                self.conversation.last_route = route   # the reason survives for the panel
+                self.conversation.waiting_answer = False
                 return
-            if verdict == 'join' and speaker.get('joined_id'):
-                if self.conversation.add_participant(str(speaker['joined_id'])):
+            if verdict == 'join':
+                pid = str(speaker.get('joined_id') or speaker.get('id') or '')
+                if pid and self.conversation.add_participant(pid) \
+                        and speaker.get('joined_id'):
                     self.say('speaker_joined')   # one hint, the first time we hear them
         if followup:
             # a real phrase in the window: the dialogue stays open a little longer

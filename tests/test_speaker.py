@@ -144,6 +144,41 @@ def test_followup_near_miss_stays_in_dialogue(monkeypatch, tmp_path):
     assert len(speaker.store().profiles[0]['embeddings']) == 2  # sample kept
 
 
+def test_short_followup_is_recognised_despite_enrollment_min(monkeypatch, tmp_path):
+    """A long speaker_min_ms is for enrolling a profile, not for recognising it.
+
+    The live settings used 5000 ms: every normal one-second follow-up got
+    «unknown / quality=False» and the speaker gate closed the dialogue after
+    the first answer.  A short phrase must still match the profile that opened
+    the talk.
+    """
+    from yumi import stt_daemon
+
+    monkeypatch.setenv('YUMI_SPEAKER_FILE', str(tmp_path / 'speakers.json'))
+    cfg = tmp_path / 'cfg' / 'yumi'
+    cfg.mkdir(parents=True)
+    (cfg / 'settings.json').write_text(json.dumps({
+        'speaker_verify': True, 'speaker_threshold': 0.65,
+        'speaker_min_ms': 5000, 'speaker_join_policy': 'addressed'}))
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'cfg'))
+
+    base = unit([1.0, 0.0, 0.0])
+    monkeypatch.setattr(speaker_sherpa, 'quality', lambda pcm, min_ms=1200: True)
+    monkeypatch.setattr(speaker_sherpa, 'embedding',
+                        lambda pcm, min_ms=1200: base)
+
+    pid = speaker.enroll(base, 'Николай', source='manual')
+    field = stt_daemon.speaker_voice(tone(0.8), 'самое популярное произведение', join=True)
+    assert field['status'] == 'known'
+    assert field['id'] == pid
+    assert field['ms'] == pytest.approx(800, abs=20)
+    assert field['quality'] is False       # too short to enroll, fine to identify
+
+    src = Path(stt_daemon.__file__).read_text()
+    assert 'enroll_pcm=said' in src        # listen() gives the ring to the print
+    assert 'tape = bytes(ring[-RING_MAX:]) or said' in src
+
+
 def test_wake_new_voice_still_gets_own_profile(monkeypatch, tmp_path):
     """Below SOFT_MATCH a genuinely different voice must not join the profile."""
     from yumi import stt_daemon

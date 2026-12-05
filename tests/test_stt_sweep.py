@@ -60,6 +60,23 @@ assert stt.stt_wake_tail('Короче, говорим про юми, она н�
 assert stt.stt_wake_tail('Юми, просто болтовня ни о чем', spellings) is None
 assert stt.stt_wake_tail('Музыка играет, юми не слышно', spellings) is None
 
+# ---- with the trained ear present the spare ear trusts only exact names ----
+# The learned hear-say «эми» sat one letter from «эти» in a classroom
+# recording; the verb after it turned the room into a command and Yumi
+# answered the lesson.  Exact mode must keep every such phrase a dream.
+exact = stt.variants('юми') | stt.variants('юме') | stt.variants('захар')
+assert stt.stt_wake_tail('Юми, включи музыку', exact, exact=True) == 'включи музыку'
+assert stt.stt_wake_tail('Юмин, включи музыку', exact, exact=True) is None
+for talk in (
+        'ребят проверяют эти екатеринбург проверяют и вы между прочим',
+        'потом ему скажите',
+        'но вы быстренько стал ему стало объяснить резкое',
+        'люблю тебя ещё где то',
+        'а кто ну ка признаюсь покажи её партии кто',
+        'отдела бы вместе с вами кто пошли развеять'):
+    assert stt.wake_at(talk, exact, 0) == (None, None), talk
+    assert stt.stt_wake_tail(talk, exact, exact=True) is None, talk
+
 # ---- a stop shout read from the raw mic must stop her, not wake her ----
 for stop in ('Стоп', 'стоп!', 'Юми стоп', 'юми, стоп', 'Ёми стоп!', 'Юми остановись',
              'Захар стоп', 'юмистоп', 'я стоп', 'на стоп', 'а стоп'):
@@ -91,6 +108,10 @@ assert 'spare_ear(' in wake_src
 assert 'stt_wake_tail(' in wake_src
 assert 'raw_source(' in wake_src
 assert 'reason=\'stt_sweep\'' in wake_src
+# with the trained ear present both fallback paths demand the exact name
+assert 'stt_wake_tail(text, exact_spellings if exact else spellings' in wake_src
+assert 'wake_at(words, exact_spellings, 0)' in wake_src
+assert 'book=exact_spellings, budget=0' in wake_src
 # the reading runs beside the loop: a synchronous read here starves Vosk and
 # the stop word is lost — that was the regression this test guards against
 worker = wake_src.split('def sweep_worker(', 1)[1].split(

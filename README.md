@@ -719,7 +719,11 @@ rnnoise swallow a quiet name: the trained ear and Vosk then hear lyrics instead 
 A spare ear therefore reads short slices of the raw microphone every few seconds with the
 selected STT while she waits; a name at the head of what it read plus a wish meant for her
 wakes her. A «Юми, стоп» read from the raw mic stops her even when rnnoise and Vosk both
-missed it. Talk that only mentions her name deep inside a sentence stays a dream. The reading
+missed it. Talk that only mentions her name deep inside a sentence stays a dream. When the
+trained OpenWakeWord ear is present, both the spare ear and the vosk fallback trust only the
+exact name from the settings (`Юми`, `Юме`, `Юмэ`, `Захар`) — never a fuzzy learned hear-say
+such as «эми», which once made the ordinary word «эти» wake Yumi in a classroom. Fuzzy
+matching remains only in `wake_ear=vosk`, where vosk is the only ear. The reading
 runs in its own thread, so the stop ear keeps getting sound while the selected STT thinks. The
 fallback is `wake_stt_sweep` in **Settings → Her ears** («Spare ear for noisy rooms»); turn it
 off if you want to spend no extra CPU while she listens.
@@ -820,8 +824,8 @@ The name is not taken at the first word's say-so: the trained OpenWakeWord ear c
 name, while a quiet one (0.5–0.8) is checked against the tape the phrase ear reads anyway —
 Nemotron (or whisper) must hear the name itself or a clear command. If it does not, a name
 half-heard in a video's stream stays a dream and she keeps waiting.
-If the trained ear missed the name but vosk heard both the name and a tail, the tail is routed
-again: a command («play music», «next», «previous», your own button, a note) runs, a question or
+If the trained ear missed the name but vosk heard the exact name from the settings and a tail,
+the tail is routed again: a command («play music», «next», «previous», your own button, a note) runs, a question or
 a phrase addressed to her goes to her mind, and background talk stays unanswered — she simply
 keeps quiet. «Yumi, next» and «Yumi, back» skip tracks even when the trained ear misses the name.
 The waiting hears nothing else: everything is computed on the spot, offline.
@@ -838,7 +842,15 @@ hiding and quitting, and it is not opened by local skills («volume 30») — on
 by answers from her mind. It is off by default.
 
 **Seconds of silence before she stops** (10 by default) sets the follow-up
-window. A gap longer than **Minutes before a talk starts fresh** (15) drops the
+window. Any turn from a dialogue participant is a continuation, not only a
+question or a command: after an answer about Pushkin you can say “his most
+popular work” without «Yumi». A TV or another voice in the room gets no answer
+and does not extend the window; the talk lives until its timeout, then closes
+and the name is needed again. Several people can ask one Yumi in the same talk:
+a known voice joins when it addresses her, an unknown one according to **When a
+new voice joins** (one addressed phrase, or two in a row). People talking to
+each other («Boris, where are the keys?») and background speech stay unanswered.
+A gap longer than **Minutes before a talk starts fresh** (15) drops the
 old voice-chat history, while the memory diary stays. During an active dialogue
 a wider window of recent messages travels with the question
 (**Messages in an active talk**, 20, capped at 30).
@@ -893,18 +905,26 @@ as before. The first wake-word records a voice automatically as «Voice 1» into
 voice, check it, rename/delete profiles in **Voice profiles**, and forget the
 participants of the current talk (the profiles stay).
 
-A known voice can keep talking without the name. A second phrase that scores just below
-the verify threshold is still matched to the closest profile — the same speaker saying
-different words no longer gets dropped by the gate. An invitation to keep talking
-(«давай пообщаемся», «поговорим») also counts as addressed. If auto-enrolment left
-several profiles of one voice («Голос 4» and «Голос 9»), the follow-up recognises them
-as the same participant and does not close the talk. If an unknown voice addresses her
-during the follow-up window, Yumi enrols them and adds them to the talk; by default
-one addressed phrase is enough. **When a new voice joins** can require two addressed
-phrases in a row (`strict`) or disable auto-join (`off`). Conversation between
-participants («Boris, where are the keys?») and background speech never trigger a
-reply, while stop words work from any voice. The speaker label goes into the chat
-history, not into the memory diary.
+A known voice can keep talking without the name, including ordinary declarative
+phrases — “his most popular work” is the next turn of the talk, not background noise.
+A second phrase that scores just below the verify threshold is still matched to the
+closest profile — the same speaker saying different words no longer gets dropped by
+the gate. An invitation to keep talking («давай пообщаемся», «поговорим») also counts
+as addressed. If auto-enrolment left several profiles of one voice («Голос 4» and
+«Голос 9»), the follow-up recognises them as the same participant and does not close
+the talk. If a known voice outside the window addresses her, it joins the same talk:
+several people can ask one Yumi. If an unknown voice addresses her during the
+follow-up window, Yumi enrols them and adds them to the talk; by default one addressed
+phrase is enough. **When a new voice joins** can require two addressed phrases in a
+row (`strict`) or disable auto-join (`off`). Conversation between participants
+(«Boris, where are the keys?») and background speech never trigger a reply, while stop
+words work from any voice. The speaker label goes into the chat history, not into the
+memory diary.
+
+**Clean voice needed (ms)** is the bar for creating or updating a profile, not for
+recognising one. A short follow-up is identified from the rolling ring of the last
+seconds of clean sound, so a large value (5000 ms, for example) does not break the
+dialogue after the first phrase.
 
 The browser panel exposes the same actions on **Ears & voice** (`/#/voice`): the
 profile list, record/check/rename/delete buttons, the current speaker and the

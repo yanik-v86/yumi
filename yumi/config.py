@@ -222,7 +222,8 @@ DEFAULT_SETTINGS = {
     'speaker_verify': False,  # recognise voices: a known voice may continue the
                               # dialogue without the wake word, strangers stay out
     'speaker_threshold': 0.65,  # cosine line for a known voice (0..1)
-    'speaker_min_ms': 1200,   # minimum clean voice for a new profile
+    'speaker_min_ms': 1200,   # minimum clean voice for a new or updated profile
+                              # (recognising a known voice uses a shorter floor)
     'speaker_join_policy': 'addressed',  # addressed / strict / off: how a new
                               # voice joins an open dialogue
     'phrase_tail_ms': 600,    # ms of quiet that ends a phrase (600 ms by default): raise it
@@ -561,7 +562,7 @@ UI = {
         'phrase_tail_ms': 'Quiet before the phrase ends (ms)',
         'speaker_verify': 'Recognise voices in a talk',
         'speaker_threshold': 'Voice match line',
-        'speaker_min_ms': 'Clean voice needed (ms)',
+        'speaker_min_ms': 'Clean voice for a new profile (ms)',
         'speaker_join_policy': 'When a new voice joins',
         'sp_addressed': 'when addressed', 'sp_strict': 'twice in a row',
         'sp_off': 'never',
@@ -694,7 +695,7 @@ UI = {
         'phrase_tail_ms': 'Тишина до конца фразы (мс)',
         'speaker_verify': 'Различать голоса в разговоре',
         'speaker_threshold': 'Порог совпадения голоса',
-        'speaker_min_ms': 'Чистого голоса нужно (мс)',
+        'speaker_min_ms': 'Чистого голоса для нового профиля (мс)',
         'speaker_join_policy': 'Когда присоединяется новый голос',
         'sp_addressed': 'когда обратился', 'sp_strict': 'дважды подряд',
         'sp_off': 'никогда',
