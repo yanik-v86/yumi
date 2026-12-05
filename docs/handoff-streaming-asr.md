@@ -9,9 +9,16 @@ that drive it, how each engine behaves, and what is still rough.
 
 After the wake name, the phrase ear used to stay silent until `phrase_tail_ms` of quiet
 ended, then decode the whole tape and only then show the text. With streaming on, the
-bubble and the browser panel show the running reading *during* the phrase. The final
-reading is unchanged: it still arrives after the silence, so the half-made words never
-become the command Yumi acts on.
+browser panel shows the running reading *during* the phrase. Her desktop bubble does not:
+it never shows the user's words, so she does not appear to repeat after the user. The
+final reading is unchanged: it still arrives after the silence, so the half-made words
+never become the command Yumi acts on.
+
+## Hard rule
+
+The user's phrase never reaches her bubble or TTS. `Brain.hearing_partial()` updates only
+`Brain.hearing` (the panel's "hearing" line); `Brain.bubble` stays her own reply. Do not
+reintroduce a `kind='hearing'` bubble, a `pop()`, or a voice request from a partial.
 
 ## Architecture
 
@@ -20,9 +27,8 @@ stt_daemon.py                 Ears / senses                 Brain / panel
 ─────────────                 ────────────                  ─────────────
 partial decoder  ───────────▶ Ears.hearing  ──────────────▶ Brain.hearing_partial()
       │                          │                              │
-      │  GET /hearing (poll)     │  snapshot                     ├─▶ bubble (kind='hearing')
-      ◀──────────────────────────┘                              └─▶ SSE 'hearing' event
-                                                                      │
+      │  GET /hearing (poll)     │  snapshot                     └─▶ SSE 'hearing' (panel only)
+      ◀──────────────────────────┘                                    │
                                                               webpanel status → voice page
 ```
 
@@ -38,16 +44,17 @@ partial decoder  ───────────▶ Ears.hearing  ────
   text, whether it is final, the selected live reader and which reader produced the text.
   `senses.py` polls `/hearing` while the ears are open and forwards new snapshots.
 - **`Brain.hearing_partial(text, final=False, engine='', source='')`** is the single sink.
-  It normalizes whitespace, stores the state on `Brain.hearing` / `Brain.hearing_at`, and
-  shows a bubble with `kind='hearing'`. A `final` call does not create a new bubble: it
-  lets the existing one linger for a couple of seconds, or drops it if the text is empty.
+  It normalizes whitespace and stores the state on `Brain.hearing` / `Brain.hearing_at`.
+  It never touches `Brain.bubble`: partial words exist for the panel only, so the user's
+  phrase cannot echo in her desktop speech bubble. A `final` call just marks the state
+  done; an empty text with `final` is still a valid "phrase over" state.
 - **SSE `hearing` event** carries the same snapshot to the browser panel. The voice page
   subscribes and draws the running text; a `final` event clears or freezes it.
 
-The partial bubble is deliberately **not** a reply. Typing an answer or the mind starting
-to think leaves it alone, and a normal reply replaces it. That is why
-`Brain.hearing_partial()` refuses to overwrite the bubble while `chat_streaming` or
-`thinking` is true.
+The partial words are deliberately **not** part of her bubble. They only update the
+panel state, so neither typing an answer nor the mind thinking can expose the user's
+phrase on the desktop, and a normal reply is never overwritten by it. This is the
+guard against echo: she must not look like she repeats the user's words.
 
 ## Exact contract
 
@@ -145,9 +152,10 @@ Streaming must not make Yumi hear herself:
 - While her own voice sounds and `stt_selfmute` is on, the ears are closed, so no partials
   are produced from her reply. The same applies to the echo canceller path
   (`stt_echo`).
-- The partial bubble is a `hearing` bubble, never a `reply` one. It is created only when
-  no reply is in progress (`chat_streaming` / `thinking` are false); otherwise the call
-  returns `False` and the user's own words do not overwrite her answer.
+- Partial words never create a bubble on the desktop: `Brain.hearing_partial()` only
+  updates `Brain.hearing` for the panel, so the user's own words cannot overwrite her
+  answer or appear as her speech. `hearing_clear()` may still drop a leftover
+  `kind='hearing'` bubble from older state, but new partials never produce one.
 - A `final` snapshot does **not** trigger the mind or the command matcher. Execution stays
   on the existing final path, so a partial can never run a command on its own.
 - Each spoken phrase is one generation: the daemon clears the partial state when a new

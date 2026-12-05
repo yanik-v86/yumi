@@ -212,7 +212,8 @@ DEFAULT_SETTINGS = {
     'stt_selfmute': True,     # the ears close while she speaks, so she never hears
                               # herself; works with the plain mic too (no canceller)
     'stt_stream': True,       # show the words while the phrase is still being spoken
-                              # (partial readings), not only after the silence ends
+                              # (partial readings) in the browser panel's "hearing" line;
+                              # her desktop bubble never repeats the user's phrase
     'stt_stream_engine': 'auto',  # who reads the partials: auto follows stt_engine;
                               # nemotron streams, gigaam re-decodes snapshots, vosk drafts
     'stt_partial_interval_ms': 300,  # how often a partial reading is refreshed (100..1000)

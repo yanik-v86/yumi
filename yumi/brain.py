@@ -463,40 +463,21 @@ class Brain(Extras):
         return True
 
     def hearing_partial(self, text, final=False, engine='', source=''):
-        """the ears are still hearing the phrase: show the half-made words in her
-        bubble.  It is a 'hearing' bubble, never her own reply: typing a reply or
-        waiting for the mind leaves the current bubble alone, and a normal reply
-        simply replaces it.  `final` marks the same phrase done — the partial
-        bubble stays a moment to be read, then expires by itself."""
+        """the ears are reading the phrase: keep the half-made words as state for
+        the browser panel only.  Her desktop bubble never shows the user's words —
+        she does not repeat after the user — so a partial neither creates nor
+        changes it.  `final` just marks the same phrase done."""
         text = ' '.join(str(text or '').split())
         self.hearing = {'text': text, 'final': bool(final),
                         'engine': str(engine or ''), 'source': str(source or '')}
         self.hearing_at = self.now
-        cur = self.bubble
-        if final:
-            if cur and cur.get('kind') == 'hearing':
-                if text:
-                    cur['until'] = self.now + 2.0
-                else:
-                    self.bubble = None
-            return True
-        if not text:
-            return False
-        if self.chat_streaming or self.thinking or self.now < self.talk_until:
-            return False                # she is answering: do not steal her own words
-        self.bubble_n += 1
-        self.bubble = {'text': text, 'until': self.now + 8.0, 'start': self.now,
-                       'times': [], 'id': self.bubble_n, 'kind': 'hearing'}
-        if self.mode == 'docked' and not self.out and not self.sleeping:
-            try:
-                self.pop(True, temporary=True)
-            except Exception:
-                pass
-        return True
+        return bool(text or final)
 
     def hearing_clear(self, keep_text=False):
-        """the phrase was handed over: drop the partial bubble.  `keep_text` leaves
-        the panel's last words alone, so the browser still shows what was heard."""
+        """the phrase was handed over: clear the panel's live hearing.  `keep_text`
+        leaves the last words for the panel, so the browser still shows what was
+        heard.  A leftover 'hearing' bubble from older state is dropped for safety,
+        though partials no longer create bubbles at all."""
         if self.bubble and self.bubble.get('kind') == 'hearing':
             self.bubble = None
         if not keep_text:

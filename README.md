@@ -686,9 +686,10 @@ without restarting the ears; too small a value can cut a phrase short at a pause
 words.
 
 With `stt_stream` (on by default, **Settings → Her ears → Words while you speak**) the
-words appear in the bubble and in the panel while you are still speaking, refreshed
-every `stt_partial_interval_ms` (300 ms by default, 100–1000 ms, **Partial refresh**).
-The final reading still lands about 0.3 s after the silence ends. `stt_stream_engine`
+words appear in the browser panel as a "hearing" line while you are still speaking,
+refreshed every `stt_partial_interval_ms` (300 ms by default, 100–1000 ms, **Partial
+refresh**). On the desktop they never appear in her speech bubble: she does not repeat
+after the user. The final reading still lands about 0.3 s after the silence ends. `stt_stream_engine`
 (**Partial reader**) picks who produces the partials: `auto` follows the phrase ear,
 `nemotron` is true streaming at a fixed 560 ms window, and `vosk` gives a cheap draft
 that is always available. GigaAM's shipped ONNX model is offline, so its partials are
