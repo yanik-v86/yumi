@@ -206,6 +206,9 @@ DEFAULT_SETTINGS = {
     # the second ear is used by the local command matcher only: never sent to the mind
     'stt_mic': None,          # which microphone the ears hear with: None = auto (the desktop's pick)
     'stt_echo': True,         # the webrtc echo canceller around the mic; false = plain mic only
+    'stt_early_read': True,   # read the phrase while the silence of phrase_tail_ms still runs
+                              # (the STT daemon starts decoding early and saves ~0.3 s);
+                              # false = the old reading only after the silence ended
     'stt_selfmute': True,     # the ears close while she speaks, so she never hears
                               # herself; works with the plain mic too (no canceller)
     'speaker_verify': False,  # recognise voices: a known voice may continue the
@@ -214,8 +217,9 @@ DEFAULT_SETTINGS = {
     'speaker_min_ms': 1200,   # minimum clean voice for a new profile
     'speaker_join_policy': 'addressed',  # addressed / strict / off: how a new
                               # voice joins an open dialogue
-    'phrase_tail_ms': 1200,   # ms of quiet that ends a phrase: raise it when she cuts you
-                              # off during your pauses, lower it when answers come too slow
+    'phrase_tail_ms': 600,    # ms of quiet that ends a phrase (600 ms by default): raise it
+                              # when she cuts you off during your pauses, lower it when
+                              # answers come too slow; the daemon clamps it to 300..3000
     'wake_after': 1.5,        # s of quiet after the name before the half-heard words count
     'wake_read_s': 4.0,       # s of the phrase after the name the ear reads: a command is
                               # short, a longer window buys latency, not words
@@ -537,6 +541,8 @@ UI = {
         'chat_quick': 'Instant short replies',
         'tap_ears': 'Write everything it hears (/tmp/yumi)',
         'stt_echo': 'Echo canceller (she never hears herself)',
+        'stt_early_read': 'Read the phrase on the fly',
+        'phrase_tail_ms': 'Quiet before the phrase ends (ms)',
         'speaker_verify': 'Recognise voices in a talk',
         'speaker_threshold': 'Voice match line',
         'speaker_min_ms': 'Clean voice needed (ms)',
@@ -660,6 +666,8 @@ UI = {
         'chat_quick': 'Мгновенные ответы',
         'tap_ears': 'Записывать всё услышанное (/tmp/yumi)',
         'stt_echo': 'Подавление эха (не слышит себя)',
+        'stt_early_read': 'Читать фразу на ходу',
+        'phrase_tail_ms': 'Тишина до конца фразы (мс)',
         'speaker_verify': 'Различать голоса в разговоре',
         'speaker_threshold': 'Порог совпадения голоса',
         'speaker_min_ms': 'Чистого голоса нужно (мс)',

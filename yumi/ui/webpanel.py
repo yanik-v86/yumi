@@ -791,8 +791,9 @@ class PanelMixin:
         if 'chatter_facts_file' in patch:
             facts.clear_cache()             # the new book is read on the next fact
         # nlu_confidence is read from settings on every phrase, so it applies at once
-        # stt_hotwords is read by the ears daemon from settings.json on the next
-        # /listen or /wake (refresh_tune there) — the panel needs no extra call
+        # stt_hotwords, stt_early_read and phrase_tail_ms are read by the ears daemon
+        # from settings.json on the next /listen or /wake (refresh_tune there) —
+        # the panel needs no extra call and the ears are not restarted for them
         if any(k in patch for k in ('chat_provider', 'llm_providers', 'embed_url')):
             # the old list belongs to the old endpoint; GTK refetches it in the
             # background, the panel asks for it explicitly through /api/chat/models/refresh

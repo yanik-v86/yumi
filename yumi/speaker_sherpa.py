@@ -14,6 +14,7 @@ import os
 import struct
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 MODEL_NAME = '3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx'
@@ -49,12 +50,22 @@ _ready = False
 _error = None
 _backend = None      # tests inject a fake embedding function here
 
+# Building an extractor loads the ~28 MB model, so one is kept per model path
+# for the whole process.  The same lock also serialises create/compute: the
+# daemon may ask for an embedding from two threads at once and the sherpa
+# extractor is not documented as thread-safe.  Streams are one-shot and stay
+# local to a call.
+_extractors = {}
+_extractor_lock = threading.Lock()
+_check_lock = threading.Lock()   # available() is also called from several threads
+
 
 def set_backend(fn):
     """Test hook: ``fn(pcm) -> list[float] | None`` instead of the real model."""
     global _backend, _checked, _ready, _error
-    _backend = fn
-    _checked, _ready, _error = False, False, None
+    with _check_lock:
+        _backend = fn
+        _checked, _ready, _error = False, False, None
 
 
 def venv_dir():
@@ -93,27 +104,28 @@ def _load_native():
 
 def _check():
     global _checked, _ready, _error
-    if _checked:
-        return _ready
-    _checked = True
-    path = model_path()
-    if not path.is_file():
-        _error = 'speaker model missing'
-        return False
-    if _load_native() is not False:
-        _ready, _error = True, None
-        return True
-    try:
-        result = subprocess.run([python_bin(), '-c', 'import sherpa_onnx'],
-                                stdin=subprocess.DEVNULL, capture_output=True,
-                                timeout=15)
-        if result.returncode == 0:
+    with _check_lock:
+        if _checked:
+            return _ready
+        _checked = True
+        path = model_path()
+        if not path.is_file():
+            _error = 'speaker model missing'
+            return False
+        if _load_native() is not False:
             _ready, _error = True, None
             return True
-    except (OSError, subprocess.SubprocessError):
-        pass
-    _error = 'sherpa-onnx is not in the ears venv'
-    return False
+        try:
+            result = subprocess.run([python_bin(), '-c', 'import sherpa_onnx'],
+                                    stdin=subprocess.DEVNULL, capture_output=True,
+                                    timeout=15)
+            if result.returncode == 0:
+                _ready, _error = True, None
+                return True
+        except (OSError, subprocess.SubprocessError):
+            pass
+        _error = 'sherpa-onnx is not in the ears venv'
+        return False
 
 
 def available():
@@ -151,6 +163,41 @@ def _samples(pcm, min_ms):
     return values
 
 
+def _waveform(pcm, n):
+    """s16le bytes -> normalised float32 samples (numpy when available)."""
+    raw = bytes(pcm[:n * 2])
+    try:
+        import numpy as np
+    except ImportError:      # keep the module import-light for a bare install
+        return [v / 32768.0 for v in struct.unpack('<%dh' % n, raw)]
+    return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def _compute_native(native, path, pcm, n):
+    """Create the extractor once per model and serialise compute across threads."""
+    waveform = _waveform(pcm, n)
+    with _extractor_lock:
+        extractor = _extractors.get(path)
+        if extractor is None:
+            cfg = native.SpeakerEmbeddingExtractorConfig(model=path, num_threads=1)
+            try:
+                extractor = native.SpeakerEmbeddingExtractor(cfg)
+            except AttributeError:
+                extractor = native.SpeakerEmbeddingExtractor.from_config(cfg)
+            _extractors[path] = extractor
+        stream = extractor.create_stream()
+        try:
+            stream.accept_waveform(SAMPLE_RATE, waveform)
+        except TypeError:
+            # an older sherpa build only accepts a plain sequence
+            stream = extractor.create_stream()
+            stream.accept_waveform(SAMPLE_RATE, waveform.tolist()
+                                   if hasattr(waveform, 'tolist') else waveform)
+        if not extractor.is_ready(stream):
+            return None
+        return _clean(extractor.compute(stream))
+
+
 def quality(pcm, min_ms=DEFAULT_MIN_MS):
     """Whether there is enough clean voice for an enrollment (no vector made)."""
     return _samples(pcm, min_ms) is not None
@@ -173,17 +220,7 @@ def embedding(pcm, min_ms=DEFAULT_MIN_MS):
     native = _load_native()
     try:
         if native is not False:
-            cfg = native.SpeakerEmbeddingExtractorConfig(model=path, num_threads=1)
-            try:
-                extractor = native.SpeakerEmbeddingExtractor(cfg)
-            except AttributeError:
-                extractor = native.SpeakerEmbeddingExtractor.from_config(cfg)
-            stream = extractor.create_stream()
-            stream.accept_waveform(SAMPLE_RATE,
-                                   [v / 32768.0 for v in values])
-            if not extractor.is_ready(stream):
-                return None
-            return _clean(extractor.compute(stream))
+            return _compute_native(native, path, pcm, len(values))
         result = subprocess.run([python_bin(), '-c', _WORKER, path],
                                 input=bytes(pcm[:len(values) * 2]),
                                 capture_output=True, timeout=30)

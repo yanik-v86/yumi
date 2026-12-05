@@ -6,8 +6,8 @@ import {
 const CARD_KEYS = {
   activation: ['wake_ears', 'wake_word', 'wake_ear', 'wake_sensitivity',
     'wake_confirm', 'wake_model_size'],
-  judge: ['stt_engine', 'stt_size', 'stt_beam', 'stt_hotwords', 'wake_read_s',
-    'phrase_tail_ms', 'wake_after', 'wake_judge_log'],
+  judge: ['stt_engine', 'stt_size', 'stt_beam', 'stt_hotwords', 'stt_early_read',
+    'wake_read_s', 'phrase_tail_ms', 'wake_after', 'wake_judge_log'],
   voice: ['voice_kind', 'voice_vol', 'tts_ru_speaker', 'tts_en_speaker',
     'voice_en_ru', 'tts_pitch', 'tts_ru_model'],
   rest: ['stt_mic', 'stt_echo', 'stt_selfmute', 'name_duck', 'tap_ears', 'timer_sound'],

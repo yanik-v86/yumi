@@ -585,6 +585,27 @@ try:
     assert entries['stt_engine']['hint']['ru'] and entries['stt_engine']['hint']['en']
     assert entries['stt_beam']['type'] == 'number'
     assert entries['stt_hotwords']['type'] == 'text'
+    assert entries['stt_early_read']['section'] == 'ears'
+    assert entries['stt_early_read']['page'] == 'voice'
+    assert entries['stt_early_read']['type'] == 'switch'
+    assert entries['stt_early_read']['choices'] == [True, False]
+    assert entries['stt_early_read']['title']['ru'] and entries['stt_early_read']['title']['en']
+    assert entries['stt_early_read']['hint']['ru'] and entries['stt_early_read']['hint']['en']
+    assert entries['phrase_tail_ms']['section'] == 'ears'
+    assert entries['phrase_tail_ms']['page'] == 'voice'
+    assert (entries['phrase_tail_ms']['min'], entries['phrase_tail_ms']['max'],
+            entries['phrase_tail_ms']['step']) == (300, 3000, 50)
+    assert catalog.validate_settings_patch({'stt_early_read': 'false'}) == {
+        'stt_early_read': False}
+    assert catalog.validate_settings_patch({'stt_early_read': True}) == {
+        'stt_early_read': True}
+    assert catalog.validate_settings_patch({'phrase_tail_ms': '600'}) == {
+        'phrase_tail_ms': 600}
+    try:
+        catalog.validate_settings_patch({'phrase_tail_ms': '200'})
+        raise AssertionError('phrase tail below the daemon clamp accepted')
+    except ValueError:
+        pass
     assert (entries['stt_beam']['min'], entries['stt_beam']['max'],
             entries['stt_beam']['step']) == (1, 16, 1)
     assert catalog.validate_settings_patch({'stt_beam': '8'}) == {'stt_beam': 8}

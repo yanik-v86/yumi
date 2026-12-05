@@ -662,6 +662,10 @@ command. The chat model gets one reading: the primary one. A system note listing
 used to go into the prompt, and the model started talking about «first/second ear» instead of
 answering (old replies like that can still be found in the diary). That note and its
 `stt_crosscheck` setting are gone: the answer is about your words, not about her ears.
+`stt_size` only changes whisper's model: Nemotron brings its own fixed model and GigaAM
+ignores the size. `stt_beam` applies to whisper and Nemotron, not to GigaAM; and
+`wake_model_size` is still accepted in `settings.json` but no longer used — the trained
+ear always runs its own model.
 
 The stop ear still helps earlier, inside the decoder: its reading of the same tape is
 passed to whisper as a **spelling hint** (`hotwords`), so «расскажи анекдот» no longer
@@ -672,13 +676,14 @@ vosk already spells them from the same recording. The daemon picks the setting u
 next phrase, without a restart.
 
 Voice input no longer pays for STT after the listening window: `stt_early_read` (on,
-**Settings → Her ears → Read ahead while listening**) starts reading the tape as soon as
-your voice dies down, while the `phrase_tail_ms` quiet is still running. By the time the
-phrase ends, the words are ready instead of a second full read. Speech that resumes
-invalidates that early reading; a failed read falls back to the ordinary one. You can
-shorten the wait further with `phrase_tail_ms` (1200 ms by default, **Quiet before the
-phrase ends**), which now applies without restarting the ears; too small a value can cut
-a phrase short at a pause between words.
+**Settings → Her ears → Read the phrase on the fly**) starts reading the tape after just
+250 ms of silence, while the `phrase_tail_ms` quiet is still running. By the time the
+phrase ends, the words are already there, so a GigaAM answer comes about 0.3 s sooner
+instead of paying for a second full read. Speech that resumes throws the early reading
+away; a failed read falls back to the ordinary one. `phrase_tail_ms` itself (600 ms by
+default, 300–3000 ms, **Quiet before the phrase ends**) applies on the next phrase
+without restarting the ears; too small a value can cut a phrase short at a pause between
+words.
 
 The phrase after the name is read from the tape, not from Vosk's passing stream: how many
 seconds to take is `wake_read_s` (4 s by default, **Settings → Her ears → Phrase window after
@@ -915,7 +920,9 @@ against the closest one; re-enrolling and old duplicates of the same person are
 folded into a single profile instead of piling up as «Voice 1», «Voice 2». A
 half-match (score 0.55–0.65) is also stored as another sample of the existing
 profile — otherwise Yumi would create a generic «Voice 2» and then say “we haven't
-met” about her own wake word. If you edit `speakers.json` by hand, run
+met” about her own wake word. The 3D-Speaker extractor stays loaded between checks, so a
+voiceprint call takes about 0.08 s instead of 0.31 s; the call itself is still synchronous.
+If you edit `speakers.json` by hand, run
 `yumi --quit`, `./install.sh`, `yumi`: a restart alone keeps the old code running.
 
 ## Files

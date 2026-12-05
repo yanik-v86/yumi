@@ -99,11 +99,11 @@ assert 'threading.Thread' in wake_src
 assert wake_src.index('def sweep_worker(') < wake_src.index('sweep_thread.start()'), \
     'the worker must be defined before the thread starts'
 assert 'sweep_q.put(' in worker
-# the worker must not reach for self.whisper(): self.lock belongs to the wake
+# the worker must not reach for self.whisper(): the microphone lock belongs to the wake
 assert 'self.whisper(lang' not in worker
 assert 'read_tape_engine(' in worker
 assert "('whisper', text)" not in worker
-assert wake_src.index('spare_model = self.whisper(lang, size)') < wake_src.index('with self.lock:')
+assert wake_src.index('spare_model = self.whisper(lang, size)') < wake_src.index('with self.mic_lock:')
 spare = wake_src.split('def spare_ear(', 1)[1].split('while time.monotonic()', 1)[0]
 assert 'read_tape(' not in spare
 assert 'stop_exact(' in spare

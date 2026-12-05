@@ -575,6 +575,8 @@ class Brain(Extras):
                 'stt_size': ['small', 'big'],
                 'stt_mic': [None] + [m['name'] for m in self.mics],
                 'stt_echo': [True, False],
+                'stt_early_read': [True, False],
+                'phrase_tail_ms': [500, 600, 800, 1200],
                 'wake_sensitivity': ['normal', 'strict'],
                 'wake_confirm': [True, False],
                 'wake_model_size': ['small', 'big'],
@@ -628,6 +630,10 @@ class Brain(Extras):
             return t('eng_' + str(val)) if f'eng_{val}' in UI['en'] else str(val)
         if arg == 'stt_echo':
             return t('on') if val else t('off')
+        if arg == 'stt_early_read':
+            return t('on') if val else t('off')
+        if arg == 'phrase_tail_ms':
+            return f'{val} {t("ms")}' if val is not None else t('n_a')
         if arg == 'wake_sensitivity':
             return t('wake_sensitivity_' + str(val)) if f'wake_sensitivity_{val}' in UI['en'] else str(val)
         if arg == 'wake_confirm':
@@ -1046,6 +1052,8 @@ class Brain(Extras):
                 # the whisper ear's size: with the nemotron ear named, this row does nothing
                 rows.append(('set', 'stt_size', t('stt_size')))
             rows += [('set', 'stt_mic', t('stt_mic')), ('set', 'stt_echo', t('stt_echo')),
+                    ('set', 'stt_early_read', t('stt_early_read')),
+                    ('set', 'phrase_tail_ms', t('phrase_tail_ms')),
                     ('set', 'tap_ears', t('tap_ears')), ('set', 'wake_sensitivity', t('wake_sensitivity')),
                     ('set', 'wake_confirm', t('wake_confirm')), ('set', 'wake_ear', t('wake_ear')),
                     ('set', 'wake_model_size', t('wake_model_size')),

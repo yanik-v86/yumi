@@ -75,7 +75,10 @@ MODELS = {                              # lang: size: (zip on alphacephei.com, f
 }
 WHISPER_SIZE = {'small': 'small',       # faster-whisper's own names for the sizes
                 'big': 'large-v3'}
-VERSION = 33                            # bumped when the protocol changes: stale twins are restarted
+VERSION = 34                            # bumped when the protocol changes: stale twins are restarted
+                                        # (34: /ping reports the effective phrase tail and the early
+                                        #     read; the trained ear stays warm between wakes, the
+                                        #     models and the microphone have separate locks)
                                         # (33: the selected stt_engine reads and verifies the phrase;
                                         #     nemotron/gigaam no longer silently fall back to whisper,
                                         #     and the spare sweep ear uses the selected engine too)
@@ -100,7 +103,10 @@ VERSION = 33                            # bumped when the protocol changes: stal
 WAKE_AFTER = 1.5                        # s of quiet after the name before she asks what you wanted
 WAKE_TAPE = RATE * 8 * 2                # bytes of the recent sound the judge reads: ~8 s
 WAKE_REJUDGE = 3.0                      # s before the judge reads the tape again after a dream
-VAD_TAIL = 1200                         # ms of quiet after speech: the phrase is really over
+VAD_TAIL = 600                          # ms of quiet after speech: the phrase is really over
+                                        # (the user's own dial: phrase_tail_ms)
+EARLY_PAUSE_MS = 250                    # ms of quiet before the tape is read early: the
+                                        # rest of the tail is the decoder's head start
 PHRASE_MIN = 400                        # ms of voice after the name: a phrase, not a breath
 WAKE_SENSITIVITY = {'normal': 1, 'strict': 0}  # edit-distance budget for a wake match
 WAKE_WIDE = 3                 # when the judge is on duty, the pre-filter forgives three
@@ -241,17 +247,32 @@ def _echo_enabled():
 
 def _ear_tuning():
     """the phrase's timing can be the user's own: 'phrase_tail_ms' (the quiet after
-    speech that ends a phrase) and 'wake_after' (the quiet after the name) in
-    ~/.config/yumi/settings.json"""
+    speech that ends a phrase), 'wake_after' (the quiet after the name) and
+    'stt_early_read' (read the tape while the tail is still running) in
+    ~/.config/yumi/settings.json. Everything is clamped to the safe range; a
+    missing or broken file keeps the defaults."""
+    t = {'tail_ms': VAD_TAIL, 'wake_after': WAKE_AFTER, 'early_read': True}
     try:
         st = json.loads((Path.home() / '.config' / 'yumi' / 'settings.json').read_text())
-        return (max(300, min(3000, int(st.get('phrase_tail_ms') or VAD_TAIL))),
-                max(0.5, min(5.0, float(st.get('wake_after') or WAKE_AFTER))))
     except (OSError, ValueError):
-        return VAD_TAIL, WAKE_AFTER
+        return t
+    try:
+        t['tail_ms'] = max(300, min(3000, int(st.get('phrase_tail_ms') or VAD_TAIL)))
+    except (TypeError, ValueError):
+        pass
+    try:
+        t['wake_after'] = max(0.5, min(5.0, float(st.get('wake_after') or WAKE_AFTER)))
+    except (TypeError, ValueError):
+        pass
+    try:
+        t['early_read'] = bool(st.get('stt_early_read', True))
+    except (TypeError, ValueError):
+        pass
+    return t
 
 
-VAD_TAIL, WAKE_AFTER = _ear_tuning()    # the user's own timing, when settings.json says so
+_EAR = _ear_tuning()                    # the user's own timing, when settings.json says so
+VAD_TAIL, WAKE_AFTER = _EAR['tail_ms'], _EAR['wake_after']
 
 
 def hotwords_text(*parts):
@@ -307,6 +328,9 @@ def _wake_tuning():
          'wake_lead_ms': WAKE_LEAD_MS, 'wake_listen': WAKE_LISTEN,
          'wake_read_s': WAKE_READ, 'wake_vosk_fallback': WAKE_VOSK_FALLBACK,
          'wake_stt_sweep': True}
+    # the phrase's own timing and the early read are dials too: the panel changes
+    # them while the daemon is warm, and /listen reads TUNE on every phrase
+    t.update(_ear_tuning())
 
     def clamp(key, lo, hi):
         try:
@@ -659,27 +683,225 @@ def log(msg):
     print(f'[yumi-stt] {msg}', flush=True)
 
 
-def oww_ear_start():
+def _reap(proc):
+    """stop a recorder off the answer's path: the caller has already sent
+    terminate and moved on — this thread waits for the exit and closes its pipes
+    (the microphone must not leave fds behind while the next phrase begins)"""
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+            proc.wait()
+        except OSError:
+            pass
+    except OSError:
+        pass
+    finally:
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except (OSError, AttributeError):
+                pass
+
+
+OWW_WARM_TTL = 300.0            # s an unused trained ear may sit in RAM (~190 MB): after
+                                # that the daemon lets it go and a new wake starts it again
+OWW_WARM_CHECK = 60.0           # s between the idle timer's looks at the warm ear
+
+# The trained ear is a process of its own (another venv, its own python + ONNX
+# model): starting it costs ~0.8–1 s, and a wake used to pay that after every
+# reply. One process now stays warm between wakes; it is reset with 'R' at the
+# start of each wake and let go only after OWW_WARM_TTL of idleness.
+_oww_lock = threading.Lock()
+_oww_warm = {'key': None, 'proc': None, 'ear': None, 'idle_since': 0.0}
+
+
+def _oww_new_ear(proc):
+    """the per-wake view of a (warm) ear process: its counters start from zero,
+    the process and its pipes are shared with the cache"""
+    return {'proc': proc, 'buf': bytearray(), 'in': bytearray(), 'dead': False,
+            'fed': 0, 'read': 0, 'warm': True}
+
+
+def _oww_drain(proc):
+    """read the ear's unread score lines without blocking: the pipe must be empty
+    before 'R', or the reset's answer would be an old frame's score"""
+    out = getattr(proc, 'stdout', None)
+    if out is None:
+        return
+    try:
+        while select.select([out], [], [], 0)[0]:
+            if not os.read(out.fileno(), 4096):
+                break
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def _oww_sync(proc, timeout=0.3):
+    """align a reused ear: drain what the last wake left, reset it, read the
+    reset's answer. True when the pipe answered — otherwise the process is no
+    longer the one we left and the caller starts a fresh one."""
+    _oww_drain(proc)
+    try:
+        proc.stdin.write(b'R')
+        proc.stdin.flush()
+    except (OSError, ValueError, AttributeError):
+        return False
+    out = getattr(proc, 'stdout', None)
+    if out is None:
+        return False
+    buf = b''
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            ready = select.select([out], [], [], 0.05)[0]
+        except (OSError, ValueError):
+            return False
+        if not ready:
+            continue
+        try:
+            chunk = os.read(out.fileno(), 256)
+        except (OSError, ValueError):
+            return False
+        if not chunk:
+            return False
+        buf += chunk
+        if b'\n' in buf:
+            return True
+    return False
+
+
+def _stop_oww_proc(proc):
+    """stop a trained-ear process for good: terminate, a short wait, then kill;
+    the pipes are closed so no fd outlives it"""
+    if proc is None:
+        return
+    try:
+        proc.terminate()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait()
+        except OSError:
+            pass
+    except (OSError, TypeError):
+        pass
+    for name in ('stdin', 'stdout', 'stderr'):
+        stream = getattr(proc, name, None)
+        try:
+            if stream is not None:
+                stream.close()
+        except (OSError, AttributeError):
+            pass
+
+
+def oww_ear_start(spawn=None, clock=time.monotonic):
     """the trained ear «Юми» as a little process beside the daemon: the oww
     venv may be another python than the daemon's, so it lives apart — fed the
     clean sound, it answers one score per frame; None when it cannot live here
-    (no venv, no model), and vosk listens as before"""
+    (no venv, no model), and vosk listens as before.
+
+    The process is kept warm between wakes: an alive process with the same
+    (python, model) key is drained, reset and handed out again; a dead one, a
+    changed path or one idle past OWW_WARM_TTL is stopped and a new one starts.
+    `spawn`/`clock` exist for the tests: no real python and no real time."""
     py = os.environ.get('YUMI_OWW_PY') or str(
         Path.home() / '.local/share/yumi/oww/bin/python')
     model = os.environ.get('YUMI_OWW_MODEL') or str(
         Path.home() / '.local/share/yumi/oww/models/yumi.onnx')
     if not (os.path.isfile(py) and os.path.isfile(model)):
         return None
+    spawn = spawn or subprocess.Popen
     helper = Path(__file__).with_name('oww_ear.py')
-    try:
-        proc = subprocess.Popen([py, '-u', str(helper), model],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, bufsize=0)
-    except OSError as e:
-        log('the trained ear will not start: ' + str(e)[-120:])
-        return None
-    return {'proc': proc, 'buf': bytearray(), 'in': bytearray(), 'dead': False,
-            'fed': 0, 'read': 0}
+    key = (py, model)
+    stale = None
+    ear = None
+    with _oww_lock:                     # the cache and the idle timer share this
+        now = clock()
+        proc = _oww_warm['proc']
+        idle = _oww_warm['idle_since']
+        if proc is not None:
+            expired = bool(idle) and now - idle >= OWW_WARM_TTL
+            if (proc.poll() is None and not expired and key == _oww_warm['key']
+                    and _oww_sync(proc)):
+                ear = _oww_new_ear(proc)    # drain+reset above: the pipe is aligned
+                _oww_warm['ear'] = ear
+                _oww_warm['idle_since'] = 0.0
+            else:
+                stale = proc                 # dead, changed or too old: it goes
+                _oww_warm.update(key=None, proc=None, ear=None, idle_since=0.0)
+        if ear is None:
+            try:
+                proc = spawn([py, '-u', str(helper), model],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, bufsize=0)
+            except (OSError, TypeError) as e:
+                log('the trained ear will not start: ' + str(e)[-120:])
+                proc = None
+            if proc is not None:
+                ear = _oww_new_ear(proc)
+                _oww_warm.update(key=key, proc=proc, ear=ear, idle_since=0.0)
+    if stale is not None:
+        _stop_oww_proc(stale)           # the old process dies outside the cache lock
+    return ear
+
+
+def oww_ear_release(ear, clock=time.monotonic):
+    """the wake is over but the process stays: only its idle clock starts. It
+    is killed later, after OWW_WARM_TTL, by the timer or the next start."""
+    if not ear:
+        return
+    proc = ear.get('proc')
+    with _oww_lock:
+        if _oww_warm['proc'] is proc:
+            _oww_warm['idle_since'] = clock()
+
+
+def oww_ear_expire(clock=time.monotonic):
+    """let the warm ear go when it is dead or has been idle past OWW_WARM_TTL;
+    True when a process was stopped"""
+    with _oww_lock:
+        proc = _oww_warm['proc']
+        if proc is None:
+            return False
+        idle = _oww_warm['idle_since']
+        if proc.poll() is None and not (idle and clock() - idle >= OWW_WARM_TTL):
+            return False
+        _oww_warm.update(key=None, proc=None, ear=None, idle_since=0.0)
+    _stop_oww_proc(proc)
+    log('the warm ear is let go (idle or gone)')
+    return True
+
+
+def oww_ear_shutdown():
+    """the daemon is leaving: the warm process must not outlive it"""
+    with _oww_lock:
+        proc = _oww_warm['proc']
+        _oww_warm.update(key=None, proc=None, ear=None, idle_since=0.0)
+    if proc is None:
+        return False
+    _stop_oww_proc(proc)
+    log('the warm ear stops with the daemon')
+    return True
+
+
+def oww_ear_watch():
+    """the idle timer: a warm ear nobody uses is ~190 MB of RAM — look every
+    OWW_WARM_CHECK s and let it go after OWW_WARM_TTL"""
+    while True:
+        time.sleep(OWW_WARM_CHECK)
+        try:
+            oww_ear_expire()
+        except Exception:               # noqa: BLE001 - the timer must never die
+            pass
 
 
 _ear_lag = [0.0]               # last time the ear's backlog was complained about
@@ -800,10 +1022,14 @@ def after_name(phrase_ms, quiet_s, age_s, listen_s):
     quiet_s is wall-clock quiet since the last voice (or the wake, whichever
     is later) — unlike the detector's own silence count it keeps moving when
     the tape runs dry, so the ceiling is reachable in every branch of the
-    loop. The caller passes the current TUNE['wake_listen']."""
-    if phrase_ms >= PHRASE_MIN and quiet_s * 1000 >= VAD_TAIL:
+    loop. The tail and the greeting wait come from TUNE, so the panel's dials
+    act on the next phrase without a restart; the caller passes the current
+    TUNE['wake_listen']."""
+    tail_ms = TUNE.get('tail_ms', VAD_TAIL)
+    wake_after = TUNE.get('wake_after', WAKE_AFTER)
+    if phrase_ms >= PHRASE_MIN and quiet_s * 1000 >= tail_ms:
         return 'end'
-    if phrase_ms < PHRASE_MIN and quiet_s > WAKE_AFTER:
+    if phrase_ms < PHRASE_MIN and quiet_s > wake_after:
         return 'greet'
     if age_s > listen_s:
         return 'ceiling'
@@ -1004,11 +1230,112 @@ class Utterance:
                 del self.lead[:-self.lead_max]
         return self.buf
 
+    def snapshot(self):
+        """the phrase's bytes of s16 mono so far (lead included), without taking
+        it off the tape: the early read must leave the recording whole"""
+        return bytes(self.lead + self.buf) if self.buf else b''
+
     def take(self):
         """the phrase's bytes of s16 mono (lead included), or b'' when no voice passed"""
-        out = bytes(self.lead + self.buf) if self.buf else b''
+        out = self.snapshot()
         self.lead, self.buf = bytearray(), bytearray()
         return out
+
+
+class EarlyRead:
+    """read the phrase while its last quiet is still running: the decoder works
+    during the tail, so the text is ready at the endpoint instead of after it.
+
+    The tape is offered once the voice has stopped for EARLY_PAUSE_MS; a
+    generation number guards the answer. A new voiced chunk means the phrase
+    went on: the generation is bumped and the reading is thrown away, the
+    recording continues and the final read is the ordinary one. One read runs
+    at a time — a stale thread still alive blocks the next offer instead of
+    piling decoders on the CPU (the final read may overlap it, never a third).
+    """
+
+    TIMEOUT = 8.0                    # s to wait for a running read at the endpoint
+
+    def __init__(self, decode=None):
+        self.decode = decode         # said pcm -> (text, ear, variants)
+        self.gen = 0                 # the read's generation: a bumped one is stale
+        self.result = None           # (gen, text, ear, variants) of the last read
+        self.thread = None
+        self.started = False         # an early read was attempted for this phrase
+        self._for_gen = -1           # the generation a read was already started for
+
+    @property
+    def running(self):
+        """True while a read is in flight: no second one is started over it"""
+        return self.thread is not None and self.thread.is_alive()
+
+    def offer(self, said, voiced, speech_ms, silence_ms, enabled=True):
+        """offer a snapshot of the tape: True when a read was started. A phrase
+        under PHRASE_MIN of voice, a silence under EARLY_PAUSE_MS, a voiced
+        chunk (the phrase is still going), no decoder or a read already in
+        flight is a no. One read per generation: the silence keeps offering
+        the same tape and must not restart the decoder on every chunk."""
+        if not enabled or self.decode is None or not said or voiced:
+            return False
+        if speech_ms < PHRASE_MIN or silence_ms < EARLY_PAUSE_MS:
+            return False
+        if self.running:
+            return False
+        if self._for_gen == self.gen:    # this generation was read already
+            return False
+        self.gen += 1
+        gen = self.gen
+        self._for_gen = gen              # before the thread: one read per gen
+        self.result = None
+        self.started = True
+        self.thread = threading.Thread(target=self._work, args=(said, gen),
+                                       name='yumi-early-read', daemon=True)
+        self.thread.start()
+        return True
+
+    def invalidate(self):
+        """the phrase went on: whatever the early read answers is stale"""
+        self.gen += 1
+        self.result = None
+
+    def _work(self, said, gen):
+        """the decoder in its own thread: its answer is kept only for the
+        generation it was started with"""
+        text, ear, variants = '', '', []
+        try:
+            text, ear, variants = self.decode(said)
+        except Exception:            # noqa: BLE001 - best effort: the final read stands
+            text, ear, variants = '', '', []
+        if gen == self.gen:
+            text = ' '.join(str(text).split()) if text else ''
+            self.result = (gen, text, ear, variants)
+
+    def take(self, async_result=None):
+        """join the read and return its text, or None when it is stale, empty,
+        failed or still running past TIMEOUT. async_result may name the thread
+        to wait for; the one started by offer() is used by default."""
+        thread = async_result if async_result is not None else self.thread
+        if thread is not None:
+            thread.join(timeout=self.TIMEOUT)
+            if thread.is_alive():
+                return None
+        result = self.result
+        if result is None or result[0] != self.gen:
+            return None
+        return result[1] or None
+
+    @property
+    def ear(self):
+        """the engine that read the valid early answer, '' when there is none"""
+        result = self.result
+        return result[2] if result and result[0] == self.gen else ''
+
+    @property
+    def variants(self):
+        """the variants of the valid early answer, [] when there is none"""
+        result = self.result
+        return list(result[3]) if result and result[0] == self.gen else []
+
 
 
 def wake_at(text, spellings, budget=1):
@@ -1704,15 +2031,20 @@ class Ears:
         self.abort = False
         self.kind = None                # what the lock holds now: 'listen' or 'wake'
         self.dl = None                  # a model's name while it downloads: the bubble's fuel
-        # RLock: a listen holds it and still reads the whisper loader within itself
-        self.lock = threading.RLock()
+        # Two locks, not one: the microphone is one at a time (a listen or a wake
+        # holds it while recording), while the models and the engine calls may be
+        # reached by the spare sweep ear or the early read beside that recording.
+        # They used to share a lock, so a sweep read stood still for the whole wake
+        # and the phrase ear waited for it — the last syllable then took seconds.
+        self.mic_lock = threading.RLock()
+        self.mlock = threading.RLock()  # the model caches and every engine call
         self.tap = Tap(self)
 
     def model(self, lang, size='small'):
         """the recognizer's factory: the model folder, downloaded on the first need;
         one model per language is kept in mind — a size switch lets the old one go"""
         from vosk import Model
-        with self.lock:
+        with self.mlock:
             key = (lang, size if size in MODELS.get(lang, MODELS['ru']) else 'small')
             if key in self.models:
                 return self.models[key]
@@ -1736,7 +2068,7 @@ class Ears:
         """the faster-whisper model for a language, downloaded and loaded on the first
         need; one model is kept per language — a size switch lets the old one go"""
         from faster_whisper import WhisperModel
-        with self.lock:
+        with self.mlock:
             name = WHISPER_SIZE.get(size if size in WHISPER_SIZE else 'small')
             key = (lang, name)
             if key in self.wsp:
@@ -1771,7 +2103,7 @@ class Ears:
             return None
         import sherpa_onnx
         beam = max(1, min(16, int(beam or 5)))
-        with self.lock:
+        with self.mlock:
             if self.nemo is not None and self.nemo_beam == beam:
                 return self.nemo
             method = 'modified_beam_search' if beam > 1 else 'greedy_search'
@@ -1802,7 +2134,7 @@ class Ears:
             return None
         if not gigaam_onnx.available():
             return None
-        with self.lock:
+        with self.mlock:
             if self.giga is None:
                 try:
                     self.giga = gigaam_onnx.load(threads=2)
@@ -1820,8 +2152,9 @@ class Ears:
         a tangled phrase better than the judge's quick beam 1. hotwords is a short
         spelling hint for rare words (the stop ear's reading of the same tape), not
         a second answer for the mind to arbitrate"""
-        return transcribe_model(self.whisper(lang, size), pcm, lang,
-                                hotwords=hotwords, beam=beam)
+        with self.mlock:                # the engine is called one at a time
+            return transcribe_model(self.whisper(lang, size), pcm, lang,
+                                    hotwords=hotwords, beam=beam)
 
     def vosk_read(self, said, lang):
         """the phrase's bytes (s16 mono RATE) through vosk's own small ear: one fresh
@@ -1832,18 +2165,19 @@ class Ears:
         from vosk import KaldiRecognizer
         import json as _json
         text = ''
-        try:
-            rec = KaldiRecognizer(self.model(lang, 'small'), RATE)
-            rec.SetWords(False)
-            for i in range(0, len(said), 4000):
-                if rec.AcceptWaveform(said[i:i + 4000]):
-                    text = ' '.join((text + ' ' + _json.loads(
-                        rec.FinalResult() or '{}').get('text', '')).split())
-            text = ' '.join((text + ' ' + _json.loads(
-                rec.FinalResult() or '{}').get('text', '')).split())
-        except Exception as e:          # noqa: BLE001 - no vosk: no fallback
-            log('the small ear would not read the tape: ' + str(e)[-120:])
-            return ''
+        with self.mlock:                # one engine call at a time
+            try:
+                rec = KaldiRecognizer(self.model(lang, 'small'), RATE)
+                rec.SetWords(False)
+                for i in range(0, len(said), 4000):
+                    if rec.AcceptWaveform(said[i:i + 4000]):
+                        text = ' '.join((text + ' ' + _json.loads(
+                            rec.FinalResult() or '{}').get('text', '')).split())
+                text = ' '.join((text + ' ' + _json.loads(
+                    rec.FinalResult() or '{}').get('text', '')).split())
+            except Exception as e:      # noqa: BLE001 - no vosk: no fallback
+                log('the small ear would not read the tape: ' + str(e)[-120:])
+                return ''
         return text
 
     def read_tape_engine(self, said, lang, size='small', engine='whisper', beam=5,
@@ -1853,6 +2187,13 @@ class Ears:
         No hidden substitution with another big STT. The caller decides whether
         silence should fall back to vosk or be treated as no addressed phrase.
         """
+        with self.mlock:                # one engine call at a time: the spare sweep
+            return self._read_tape_engine(  # ear and the early read never race it
+                said, lang, size=size, engine=engine, beam=beam, hotwords=hotwords)
+
+    def _read_tape_engine(self, said, lang, size='small', engine='whisper', beam=5,
+                          hotwords=None):
+        """read_tape_engine's body, already under the models' lock"""
         text, ear = '', ''
         variants = []
         if engine == 'nemotron':
@@ -1931,11 +2272,12 @@ class Ears:
         # vosk only hears where the phrase ends here (whisper reads the words):
         # the small model is enough for that, the big one is not worth its gigabytes
         model = self.model(lang, 'small')
-        with self.lock:                     # one listen at a time
+        with self.mic_lock:                 # one listen at a time
             if self.busy:
                 return None                 # the app never does this, but just in case
             self.busy, self.abort = True, False
             proc = None                     # the recorder may never be born: the finally checks
+            sel = None                      # the selector may never be born too
             try:
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             except OSError as e:
@@ -1948,13 +2290,30 @@ class Ears:
                 rec.SetWords(False)
                 det = Detector()
                 utt = Utterance()           # the phrase on tape, for whisper to read
+                early_hint = [TUNE.get('stt_hotwords', '')]
+
+                def early_decode(pcm):
+                    """the early read: the selected ear over the snapshot, with the
+                    stop ear's current partial as its spelling hint (the final read
+                    gets that ear's final as a hint, the words are the same)"""
+                    return self.read_tape(pcm, lang, size, engine, beam, early_hint[0])
+
+                early = EarlyRead(early_decode)     # the phrase read during its tail
                 # the sound arrives already hushed: the noise-canceling source the
                 # settings pick does the cleaning, the ears take it as it comes —
                 # every millisecond of python filtering went to the hearing instead
                 t0 = time.monotonic()
                 heard = False               # at least one byte of sound has arrived
+                end_t = 0.0                 # when the phrase was heard to end: the clock
+                tail_ms = TUNE.get('tail_ms', VAD_TAIL)     # of the answer's latency
+                early_on = bool(TUNE.get('early_read', True))
                 while time.monotonic() - t0 < secs:
+                    # the panel's dials act on the next phrase, not the next daemon:
+                    # read them every cycle, so a changed tail is live at once
+                    tail_ms = TUNE.get('tail_ms', VAD_TAIL)
+                    early_on = bool(TUNE.get('early_read', True))
                     if self.abort:
+                        end_t = time.monotonic()
                         break
                     if not sel.select(1.0):               # nothing to read for a second
                         if not heard and time.monotonic() - t0 > quiet:
@@ -1962,7 +2321,7 @@ class Ears:
                             # problem (parecord on some desktops), not silence
                             raise RuntimeError(f'{name} gave no sound')
                         continue
-                    chunk = os.read(proc.stdout.fileno(), 4000)     # ~0.125 s of audio
+                    chunk = os.read(proc.stdout.fileno(), 1600)     # ~0.05 s of audio
                     if not chunk:
                         # the recorder is gone: a clean exit is the phrase end, a crash
                         # is worth its last words in the error
@@ -1974,64 +2333,98 @@ class Ears:
                                 pass
                         if die not in (None, 0):
                             raise RuntimeError(f'{name} died ({die}){err}'.rstrip())
+                        end_t = time.monotonic()
                         break
                     heard = True
                     if muted():
                         continue        # she is speaking: the ears are closed
                     voiced = det.feed(chunk)              # the voice detector follows the frames
                     utt.feed(chunk, voiced)               # the phrase collects on the tape whole
+                    if voiced:
+                        early.invalidate()   # the phrase went on: the snapshot is stale
+                    elif early_on and det.speech_ms >= PHRASE_MIN \
+                            and det.silence_ms >= EARLY_PAUSE_MS and not early.running:
+                        # the voice has been quiet for a quarter of the tail: the
+                        # decoder gets the rest of it as a head start. A new voice
+                        # later invalidates the generation and the tape reads anew.
+                        early_hint[0] = hotwords_text(
+                            json.loads(rec.PartialResult() or '{}').get('partial', ''),
+                            TUNE.get('stt_hotwords', ''))
+                        early.offer(utt.snapshot(), voiced, det.speech_ms,
+                                    det.silence_ms, True)
                     if rec.AcceptWaveform(chunk):         # vosk heard the phrase end
+                        end_t = time.monotonic()
                         break
                     # a click or a knock passes the detector for a moment: a breath of
                     # speech (under 0.4 s) is not yet a phrase, so the quiet after it
                     # does not end the listen — the real words may still be coming
-                    if det.speech_ms >= 400 and det.silence_ms >= VAD_TAIL:
+                    if det.speech_ms >= PHRASE_MIN and det.silence_ms >= tail_ms:
+                        end_t = time.monotonic()
                         break                             # the voice died down: the phrase is over
                     if time.monotonic() - t0 > quiet and not json.loads(
                             rec.PartialResult() or '{}').get('partial'):
+                        end_t = time.monotonic()
                         break                             # nothing but quiet: do not wait
+                if not end_t:
+                    end_t = time.monotonic()   # the window ran out: the answer starts here
                 said = utt.take()
+                # on a stop/click the answer is not needed: do not wait for the
+                # early decoder on the response path (it may still be thinking)
+                early_text = None if self.abort else early.take()
+                early_hit = bool(early_text) and len(said) >= RATE
+                early_state = ('off' if not early.started else
+                               'hit' if early_hit else 'miss')
                 text = ''
+                ear = ''
                 vtext = ' '.join(json.loads(rec.FinalResult() or '{}').get('text', '').split())
                 # The stop ear read this very tape, so its words are a safe spelling
                 # hint: whisper keeps «анекдот» whole instead of writing «о негдот».
                 # The hint goes to the decoder only — the mind still gets one reading.
                 hint = hotwords_text(vtext, TUNE.get('stt_hotwords', ''))
                 variants = []
-                if len(said) >= RATE:         # under a second is a breath, not a phrase
+                # an aborted listen (a stop word, a click) needs no words: the
+                # small ear's last reading stands in, the engines are not waited for
+                if len(said) >= RATE and not self.abort:   # under a second is a breath
                     variants.append(('vosk', vtext))
-                    text, tape_variants = self.transcribe_said(said, lang, size, engine, beam, hint)
+                    if early_hit:             # the tail was long enough for the early read
+                        text, ear, tape_variants = early_text, early.ear, early.variants
+                    else:
+                        text, ear, tape_variants = self.read_tape(
+                            said, lang, size, engine, beam, hint)
                     for eng, val in tape_variants:
-                        name = eng
+                        eng_name = eng
                         if eng == 'vosk' and any(e == 'vosk' for e, _ in variants):
-                            name = 'vosk-tape'
-                        variants.append((name, val))
+                            eng_name = 'vosk-tape'
+                        variants.append((eng_name, val))
                     self.tap.note_variants(variants)
                 if not text:                  # whisper silent or away: vosk's words stand in
                     text = vtext
+                    ear = ear or 'vosk'
+                # one line per phrase: the tail that ended it, ms from that end to
+                # the ready text and whether the early read carried the answer
+                if det.speech_ms >= PHRASE_MIN:  # a phrase, not a silent poll
+                    read_ms = int((time.monotonic() - end_t) * 1000.0)
+                    log(f'STT {ear or engine} tail={tail_ms} read={read_ms} '
+                        f'early={early_state}')
                 # the same tape goes to STT and to the voice-print ear; only the
                 # public verdict leaves the daemon, never the raw embedding
                 field = speaker_voice(said, text or vtext, join=join)
                 return {'text': text, 'vosk': vtext, 'pcm': said, 'speaker': field}
             finally:
-                if proc is not None:            # the recorder was born: it dies with the call
+                # the answer must not wait for a dying recorder: terminate is sent
+                # here, the wait and the pipes are let go by a short-lived thread
+                if sel is not None:
                     try:
-                        proc.terminate()
-                        proc.wait(timeout=2)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait()
+                        sel.close()
                     except OSError:
                         pass
-                    finally:
-                        try:
-                            proc.stdout.close()
-                        except OSError:
-                            pass
-                        try:
-                            proc.stderr.close()
-                        except OSError:
-                            pass
+                if proc is not None:
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        pass
+                    threading.Thread(target=_reap, args=(proc,),
+                                     name='yumi-reap-listen', daemon=True).start()
                 self.busy = False
 
     def wake(self, lang, word, secs, size='small', mic=None,
@@ -2094,7 +2487,7 @@ class Ears:
         sweep_q = queue.Queue() if sweep_mic else None
         sweep_stop = threading.Event()
         sweep_thread = None
-        spare_model = None              # handed to the worker before the wake takes self.lock
+        spare_model = None              # handed to the worker before the wake takes the mic
 
         def judge_note(what):
             """one line into the wake's diary (judge.log): what the ear heard and why
@@ -2227,8 +2620,8 @@ class Ears:
                     sweep_q.put((text, ear, variants))
 
         if sweep_mic:
-            # preload the selected ear before the wake takes self.lock: the spare
-            # worker must not ask for it while the wake owns the mic/lock
+            # preload the selected ear before the wake takes the mic: the spare
+            # worker must not ask for it while the wake owns the microphone/lock
             try:
                 if engine == 'nemotron':
                     spare_model = self.nemotron(beam)
@@ -2242,14 +2635,15 @@ class Ears:
                 log(f'spare wake ear model failed: {e}'[-160:])
                 sweep_mic, sweep_ring, sweep_q = None, None, None
 
-        with self.lock:                     # one microphone at a time
+        with self.mic_lock:                 # one microphone at a time
             if self.busy:
                 return {'woke': False, 'text': None}
             self.busy, self.abort, self.kind = True, False, 'wake'
             proc = None                     # the recorder may never be born: the finally checks
             diag_wav = bool(TUNE['stt_diag_wav']) or bool(diag)
             ear_tape = bytearray() if diag_wav else None
-            ear_oww = None                  # the trained ear is born inside, dies in the finally
+            ear_oww = None                  # the trained ear is born inside, released in the
+                                            # finally and kept warm for the next wake
             voiced = False                  # the last chunk had a voice on it
             try:
                 # the recorder is born first: whatever fails after it is cleaned
@@ -2791,12 +3185,8 @@ class Ears:
                 fed = ear_oww.get('fed', 0) if ear_oww else 0
                 read = ear_oww.get('read', 0) if ear_oww else 0
                 judge_note(f'SUMMARY fed={fed} read={read}')
-                if ear_oww is not None:         # the little ear dies with the wake: a new
-                    try:                        # one is born on it, or it haunts the RAM
-                        ear_oww['proc'].stdin.close()
-                        ear_oww['proc'].terminate()
-                    except OSError:
-                        pass
+                if ear_oww is not None:         # the little ear stays warm for the next
+                    oww_ear_release(ear_oww)    # wake: only its idle clock starts here
                 if proc is not None:            # the recorder was born: it dies with the call
                     try:
                         proc.terminate()
@@ -2847,7 +3237,7 @@ class Tap:
 
     def __init__(self, ears):
         self.ears = ears
-        self.lock = threading.Lock()
+        self.file_lock = threading.Lock()   # recogn.txt's writers, not the microphone's
         self.on = False
         self.gen = 0                    # bumped on every change: the running loop gives up
         self.lines = 0                  # how many lines recogn.txt holds right now
@@ -2857,7 +3247,7 @@ class Tap:
         """the app's wish: the diary on or off (a new mic or model restarts the tape)"""
         want = {'mic': mic, 'lang': lang,
                 'size': size if size in ('small', 'big') else 'small'}
-        with self.lock:
+        with self.file_lock:
             if bool(on) and self.on and self.want == want:
                 return self.status()    # already taping exactly this: nothing to restart
             self.want, self.on = want, bool(on)
@@ -2890,7 +3280,7 @@ class Tap:
         self._write_line(tap_variants_line(items, now=now))
 
     def _write_line(self, line):
-        with self.lock:
+        with self.file_lock:
             try:
                 TAP_DIR.mkdir(parents=True, exist_ok=True)
                 with open(TAP_DIR / 'recogn.txt', 'a', encoding='utf-8') as f:
@@ -3044,6 +3434,7 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
         if u.path == '/ping':
+            refresh_tune()              # the panel's live dials, not the import-time ones
             return self._json({'ok': True, 'error': self.ears.error, 'version': VERSION,
                                'pid': os.getpid(),
                                'profile': ' '.join(sorted(MODELS)),
@@ -3051,7 +3442,9 @@ class Handler(BaseHTTPRequestHandler):
                                'aec': bool(_echo['on']), 'tap': self.ears.tap.status(),
                                'mute': muted(), 'nemo': (NEMO_DIR / 'encoder.int8.onnx').exists(),
                                'gigaam': (HOME / 'gigaam' / 'full' / 'rnnt_encoder.onnx').exists(),
-                               'downloading': self.ears.dl})
+                               'downloading': self.ears.dl,
+                               'tail': int(TUNE.get('tail_ms', VAD_TAIL)),
+                               'early': bool(TUNE.get('early_read', True))})
         if u.path == '/tap':
             # the ears' diary: /tap?on=1&lang=ru&size=small&mic=... starts it, on=0 stops,
             # a bare /tap just tells the state
@@ -3365,6 +3758,8 @@ def main():
     port = server.server_address[1]
     write_state(port)
     atexit.register(try_forget, port)
+    atexit.register(oww_ear_shutdown)        # the warm ear must not outlive the daemon
+    threading.Thread(target=oww_ear_watch, name='yumi-oww-warm', daemon=True).start()
     signal.signal(signal.SIGTERM, goodbye)   # a SIGTERM leaves through atexit: the port file is forgotten
     log(f'listening on 127.0.0.1:{port}')
     server.serve_forever()
